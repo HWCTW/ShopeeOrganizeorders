@@ -3,13 +3,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>蝦皮打單資料自動轉單工具</title>
+  <title>蝦皮打單資料自動轉單工具（含託運單 PDF 與合併圖片標籤自動回填）</title>
   <!-- 載入 SheetJS Excel 處理核心 -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- 載入 PDF.js 核心與 Worker（相容直接雙擊 file:// 本機開啟） -->
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"></script>
+  <!-- 載入 Tesseract.js（供純圖片/合併 4x6 標籤 PDF 自動進行繁中+英數 OCR） -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     :root {
       --primary: #ee4d2d;
       --primary-hover: #d73818;
+      --pdf-accent: #2563eb;
+      --pdf-accent-hover: #1d4ed8;
       --bg-color: #f8fafc;
       --card-bg: #ffffff;
       --border-color: #e2e8f0;
@@ -19,6 +26,10 @@
       --badge-plus-text: #0369a1;
       --badge-mul: #fef3c7;
       --badge-mul-text: #b45309;
+      --success-bg: #ecfdf5;
+      --success-text: #047857;
+      --warn-bg: #fff7ed;
+      --warn-text: #c2410c;
     }
 
     * {
@@ -34,7 +45,7 @@
     }
 
     .container {
-      max-width: 1400px;
+      max-width: 1480px;
       margin: 0 auto;
     }
 
@@ -46,25 +57,31 @@
     .header h1 {
       font-size: 28px;
       color: var(--text-main);
-      margin-bottom: 8px;
+      margin: 0 0 8px 0;
     }
 
     .header p {
       color: var(--text-sub);
-      font-size: 15px;
+      font-size: 14px;
       margin: 0;
     }
 
-    /* 檔案上傳區塊 */
+    .upload-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 20px;
+      margin-bottom: 24px;
+    }
+
     .upload-box {
       border: 2px dashed var(--border-color);
       border-radius: 12px;
-      padding: 40px 20px;
+      padding: 32px 20px;
       text-align: center;
       background: var(--card-bg);
       cursor: pointer;
       transition: all 0.2s ease;
-      margin-bottom: 24px;
+      position: relative;
     }
 
     .upload-box:hover, .upload-box.dragover {
@@ -72,16 +89,39 @@
       background: #fffafa;
     }
 
+    .upload-box.pdf-box:hover, .upload-box.pdf-box.dragover {
+      border-color: var(--pdf-accent);
+      background: #f0f7ff;
+    }
+
     .upload-box input[type="file"] {
       display: none;
+    }
+
+    .step-tag {
+      position: absolute;
+      top: 12px;
+      left: 14px;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #fee2e2;
+      color: #b91c1c;
+    }
+
+    .pdf-box .step-tag {
+      background: #dbeafe;
+      color: #1d4ed8;
     }
 
     .upload-btn {
       background-color: var(--primary);
       color: white;
-      padding: 10px 24px;
+      padding: 9px 22px;
       border-radius: 6px;
       font-weight: 600;
+      font-size: 14px;
       display: inline-block;
       margin-top: 12px;
       transition: 0.2s;
@@ -91,13 +131,125 @@
       background-color: var(--primary-hover);
     }
 
-    /* 統計資訊卡片 */
+    .pdf-box .upload-btn {
+      background-color: var(--pdf-accent);
+    }
+
+    .pdf-box .upload-btn:hover {
+      background-color: var(--pdf-accent-hover);
+    }
+
+    .supported-tags {
+      margin-top: 10px;
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .carrier-chip {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #475569;
+    }
+
+    .pdf-panel {
+      display: none;
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      margin-bottom: 24px;
+      overflow: hidden;
+    }
+
+    .pdf-panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 18px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .pdf-panel-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .pdf-panel-controls select {
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      font-size: 13px;
+      color: var(--text-main);
+      background: #fff;
+    }
+
+    .btn-secondary {
+      background: #fff;
+      color: #475569;
+      border: 1px solid #cbd5e1;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+
+    .btn-secondary:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+
+    .btn-danger-outline {
+      background: #fff;
+      color: #dc2626;
+      border: 1px solid #fecaca;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+
+    .btn-danger-outline:hover {
+      background: #fef2f2;
+    }
+
+    .pdf-table-wrap {
+      max-height: 300px;
+      overflow: auto;
+    }
+
+    .editable-cell {
+      cursor: text;
+      border-radius: 4px;
+      transition: background 0.15s;
+    }
+
+    .editable-cell:hover {
+      background: #f1f5f9;
+    }
+
+    .editable-cell:focus {
+      outline: 2px solid var(--pdf-accent);
+      background: #eff6ff;
+    }
+
     .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      display: none;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 16px;
       margin-bottom: 24px;
-      display: none;
     }
 
     .stat-card {
@@ -120,11 +272,12 @@
       color: var(--text-main);
     }
 
-    /* 控制與下載按鈕 */
     .action-bar {
       display: none;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
       margin-bottom: 16px;
       background: var(--card-bg);
       padding: 16px;
@@ -148,7 +301,6 @@
       background-color: #059669;
     }
 
-    /* 資料預覽表格 */
     .table-container {
       overflow-x: auto;
       background: var(--card-bg);
@@ -162,7 +314,7 @@
       width: 100%;
       border-collapse: collapse;
       text-align: left;
-      font-size: 14px;
+      font-size: 13.5px;
     }
 
     th {
@@ -170,7 +322,7 @@
       position: sticky;
       top: 0;
       z-index: 10;
-      padding: 12px 14px;
+      padding: 11px 13px;
       font-weight: 600;
       color: #334155;
       border-bottom: 2px solid var(--border-color);
@@ -178,7 +330,7 @@
     }
 
     td {
-      padding: 10px 14px;
+      padding: 10px 13px;
       border-bottom: 1px solid var(--border-color);
       color: #475569;
       vertical-align: middle;
@@ -189,23 +341,38 @@
       background-color: #f8fafc;
     }
 
+    .cell-filled {
+      background-color: var(--success-bg);
+      color: var(--success-text);
+      font-weight: 600;
+    }
+
     .badge {
       display: inline-block;
       padding: 2px 8px;
       border-radius: 12px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
-      margin-left: 6px;
+      margin-left: 4px;
     }
 
-    .badge-plus {
-      background-color: var(--badge-plus);
-      color: var(--badge-plus-text);
-    }
+    .badge-plus { background-color: var(--badge-plus); color: var(--badge-plus-text); }
+    .badge-mul  { background-color: var(--badge-mul); color: var(--badge-mul-text); }
+    .badge-711  { background-color: #dcfce7; color: #166534; }
+    .badge-spx  { background-color: #ffedd5; color: #9a3412; }
+    .badge-hct  { background-color: #e0e7ff; color: #3730a3; }
+    .badge-hd   { background-color: #fae8ff; color: #86198f; }
+    .badge-ocr  { background-color: #fef9c3; color: #854d0e; }
+    .badge-ok   { background-color: var(--success-bg); color: var(--success-text); }
+    .badge-warn { background-color: var(--warn-bg); color: var(--warn-text); }
+    .badge-wait { background-color: #f1f5f9; color: #64748b; }
 
-    .badge-mul {
-      background-color: var(--badge-mul);
-      color: var(--badge-mul-text);
+    .loading-tip {
+      display: none;
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--pdf-accent);
+      font-weight: 600;
     }
   </style>
 </head>
@@ -213,22 +380,76 @@
 
   <div class="container">
     <div class="header">
-      <h1>蝦皮訂單打單資料轉單工具</h1>
-      <p>支援多入組合 (+號拆行拆貨號) 與單入多件組合，活動價格自動平攤，原價維持整數</p>
+      <h1>蝦皮訂單打單資料自動轉單工具</h1>
+      <p>支援多入組合拆行、單入倍增、活動價平攤，以及單張/多頁合併託運單 PDF（含純圖片 4x6 滿版標籤 OCR）自動回填姓名與地址</p>
     </div>
 
-    <!-- 檔案上傳區 -->
-    <div class="upload-box" id="dropArea">
-      <input type="file" id="fileInput" accept=".xlsx, .xls, .csv" />
-      <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" fill="#94a3b8" viewBox="0 0 24 24" style="margin-bottom: 10px;">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm1 14h-3v3h-2v-3H7v-2h3v-3h2v3h3v2zm-2-9V3.5L18.5 9H13z"/>
-      </svg>
-      <h3 style="margin: 0 0 8px 0; color: #334155;">點擊或拖曳蝦皮 Excel 訂單報表到此處</h3>
-      <p style="margin: 0; color: #64748b; font-size: 13px;">支援 .xlsx、.xls、.csv 格式</p>
-      <span class="upload-btn">選擇檔案</span>
+    <div class="upload-grid">
+      <div class="upload-box" id="dropArea">
+        <span class="step-tag">步驟 1｜蝦皮訂單 Excel</span>
+        <input type="file" id="fileInput" accept=".xlsx, .xls, .csv" />
+        <svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" fill="#94a3b8" viewBox="0 0 24 24" style="margin-top: 8px; margin-bottom: 8px;">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm1 14h-3v3h-2v-3H7v-2h3v-3h2v3h3v2zm-2-9V3.5L18.5 9H13z"/>
+        </svg>
+        <h3 style="margin: 0 0 6px 0; color: #334155;">點擊或拖曳蝦皮 Excel 訂單報表</h3>
+        <p style="margin: 0; color: #64748b; font-size: 13px;">支援 .xlsx、.xls、.csv 格式</p>
+        <span class="upload-btn">選擇 Excel 檔案</span>
+      </div>
+
+      <div class="upload-box pdf-box" id="pdfDropArea">
+        <span class="step-tag">步驟 2｜託運單 PDF 匯入區（可多選 / 合併檔 / 4x6 圖片標籤）</span>
+        <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" multiple />
+        <svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" fill="#60a5fa" viewBox="0 0 24 24" style="margin-top: 8px; margin-bottom: 8px;">
+          <path d="M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8.5 7.5c0 .83-.67 1.5-1.5 1.5H9v2H7.5V7H10c.83 0 1.5.67 1.5 1.5v1zm5 2c0 .83-.67 1.5-1.5 1.5h-2.5V7H15c.83 0 1.5.67 1.5 1.5v3zm4-3H19v1h1.5V11H19v2h-1.5V7h3v1.5zM9 9.5h1v-1H9v1zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm10 5.5h1v-3h-1v3z"/>
+        </svg>
+        <h3 style="margin: 0 0 6px 0; color: #334155;">點擊或拖曳多筆／合併託運單 PDF 到此處</h3>
+        <p style="margin: 0; color: #64748b; font-size: 13px;">支援單檔多頁混合物流、7-11 A4 一頁四單、以及 4x6 圖片滿版合併標籤自動 OCR</p>
+        <div class="supported-tags">
+          <span class="carrier-chip">統一超商</span>
+          <span class="carrier-chip">標準配送</span>
+          <span class="carrier-chip">HCT 新竹物流</span>
+          <span class="carrier-chip">店到家宅配</span>
+        </div>
+        <span class="upload-btn">選擇 PDF 託運單</span>
+        <div class="loading-tip" id="pdfLoadingTip">正在解析 PDF 託運單中，請稍候...</div>
+      </div>
     </div>
 
-    <!-- 統計卡片 -->
+    <div class="pdf-panel" id="pdfPanel">
+      <div class="pdf-panel-header">
+        <div>
+          <strong style="color: #1e293b; font-size: 15px;">託運單自動偵測清單</strong>
+          <span id="pdfSummaryText" style="margin-left: 10px; font-size: 13px; color: #475569;"></span>
+          <span style="margin-left: 8px; font-size: 12px; color: #94a3b8;">（點擊訂單編號、姓名或地址可直接微調並同步 Excel）</span>
+        </div>
+        <div class="pdf-panel-controls">
+          <label for="hdAddrMode" style="font-size: 13px; color: #475569;">店到家宅配地址：</label>
+          <select id="hdAddrMode">
+            <option value="store" selected>智取店 / 門市名稱（預設）</option>
+            <option value="home">完整宅配收件地址</option>
+            <option value="both">門市名稱 + 完整地址</option>
+          </select>
+          <button type="button" class="btn-secondary" id="togglePdfTableBtn">收合清單</button>
+          <button type="button" class="btn-danger-outline" id="clearPdfBtn">清空託運單</button>
+        </div>
+      </div>
+      <div class="pdf-table-wrap" id="pdfTableWrap">
+        <table>
+          <thead>
+            <tr>
+              <th>來源檔案 / 頁碼</th>
+              <th>偵測物流</th>
+              <th>訂單編號</th>
+              <th>收件者姓名</th>
+              <th>收件地址</th>
+              <th>Excel 回填狀態</th>
+            </tr>
+          </thead>
+          <tbody id="pdfTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="stats-grid" id="statsGrid">
       <div class="stat-card">
         <div class="label">原始訂單列數</div>
@@ -246,18 +467,20 @@
         <div class="label">轉換後總計列數</div>
         <div class="value" id="statFinal" style="color: #10b981;">0</div>
       </div>
+      <div class="stat-card">
+        <div class="label">託運單已回填列數</div>
+        <div class="value" id="statPdfMatched" style="color: #2563eb;">0 列</div>
+      </div>
     </div>
 
-    <!-- 操作按鈕列 -->
     <div class="action-bar" id="actionBar">
       <div>
-        <span style="font-weight: 600; color: #334155;">資料預覽（預設呈現目標 11 欄位）</span>
+        <span style="font-weight: 600; color: #334155;">資料預覽（下載 Excel 將顯示 A、B、C、E、X、Y、Z、AA、AB、AC、AD、AH、AO、AP 欄，其餘隱藏）</span>
         <span id="fileNameDisplay" style="margin-left: 12px; font-size: 13px; color: #64748b;"></span>
       </div>
       <button class="btn-download" id="downloadBtn">下載轉換完成 Excel</button>
     </div>
 
-    <!-- 資料預覽表格 -->
     <div class="table-container" id="tableContainer">
       <table id="previewTable">
         <thead>
@@ -281,28 +504,41 @@
   </div>
 
   <script>
-    // 欲顯示（保留顯示）的 11 個標準欄位名稱
-    const TARGET_HEADERS = [
-      "訂單編號",
-      "商品選項名稱",
-      "商品原價",
-      "商品活動價格",
-      "主商品貨號",
-      "商品選項貨號",
-      "數量",
-      "收件地址",
-      "收件者姓名",
-      "買家備註",
-      "備註"
-    ];
+    if (window.pdfjsLib && location.protocol !== "file:") {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+    }
 
-    // Excel 欄位索引對應 (A=0, C=2, Z=25, AA=26, AB=27, AC=28, AD=29, AE=30, AF=31, AG=32, AH=33, AL=37, AM=38, AS=44, BC=54, BD=55)
-    const DELETE_INDEXES = [2, 25, 27, 28]; // 徹底刪除的欄位：C(熱門商品), Z(商品ID), AB(規格ID), AC(蝦皮商品編碼)
+    const VISIBLE_EXPORT_COLS = new Set([
+      "A", "B", "C", "E",
+      "X", "Y", "Z",
+      "AA", "AB", "AC", "AD",
+      "AH", "AO", "AP"
+    ]);
+
+    function indexToExcelCol(idx) {
+      let col = "";
+      let n = idx + 1;
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        col = String.fromCharCode(65 + rem) + col;
+        n = Math.floor((n - 1) / 26);
+      }
+      return col;
+    }
+
+    const DELETE_INDEXES = [2, 25, 27, 28];
 
     let finalHeaders = [];
     let processedRows = [];
     let displayData = [];
     let uploadFileName = "蝦皮打單資料";
+    let colIdxMap = { orderId: -1, addr: -1, buyerName: -1 };
+
+    let pdfRecords = [];
+    let pdfOrderMap = new Map();
+    let ocrWorker = null;
+    let ocrProgressCb = null;
 
     const dropArea = document.getElementById("dropArea");
     const fileInput = document.getElementById("fileInput");
@@ -320,11 +556,54 @@
         handleFile(e.dataTransfer.files[0]);
       }
     });
-
     fileInput.addEventListener("change", (e) => {
       if (e.target.files.length) {
         handleFile(e.target.files[0]);
+        fileInput.value = "";
       }
+    });
+
+    const pdfDropArea = document.getElementById("pdfDropArea");
+    const pdfFileInput = document.getElementById("pdfFileInput");
+    const pdfLoadingTip = document.getElementById("pdfLoadingTip");
+
+    pdfDropArea.addEventListener("click", () => pdfFileInput.click());
+    pdfDropArea.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      pdfDropArea.classList.add("dragover");
+    });
+    pdfDropArea.addEventListener("dragleave", () => pdfDropArea.classList.remove("dragover"));
+    pdfDropArea.addEventListener("drop", (e) => {
+      e.preventDefault();
+      pdfDropArea.classList.remove("dragover");
+      if (e.dataTransfer.files.length) {
+        handlePdfFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+    pdfFileInput.addEventListener("change", (e) => {
+      if (e.target.files.length) {
+        handlePdfFiles(Array.from(e.target.files));
+        pdfFileInput.value = "";
+      }
+    });
+
+    document.getElementById("hdAddrMode").addEventListener("change", () => {
+      rebuildOrderMapAndSync();
+    });
+
+    document.getElementById("togglePdfTableBtn").addEventListener("click", (e) => {
+      const wrap = document.getElementById("pdfTableWrap");
+      const hidden = wrap.style.display === "none";
+      wrap.style.display = hidden ? "block" : "none";
+      e.target.innerText = hidden ? "收合清單" : "展開清單";
+    });
+
+    document.getElementById("clearPdfBtn").addEventListener("click", () => {
+      pdfRecords = [];
+      pdfOrderMap.clear();
+      applyPdfMatchesToOrders();
+      renderPdfPanel();
+      if (displayData.length) renderPreviewTable();
     });
 
     function handleFile(file) {
@@ -337,25 +616,22 @@
         const workbook = XLSX.read(data, { type: "array" });
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
-        
+
         const rawRows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
         if (rawRows.length < 2) {
           alert("Excel 檔案內容或資料列不足。");
           return;
         }
-
         processOrders(rawRows);
       };
       reader.readAsArrayBuffer(file);
     }
 
-    // 小數點格式化處理（保留最多 2 位小數）
     function formatPrice(val) {
       const num = parseFloat(val) || 0;
       return Math.round(num * 100) / 100;
     }
 
-    // 商品原價專用格式化（無小數點，一律取整數）
     function formatIntPrice(val) {
       const num = parseFloat(val) || 0;
       return Math.round(num);
@@ -364,12 +640,10 @@
     function processOrders(rawRows) {
       let headerRow = rawRows[0].map(h => String(h || "").trim());
 
-      // 1. 修正 AM 欄位標題（僅保留「收件者電話」）
       if (headerRow[38]) {
         headerRow[38] = "收件者電話";
       }
 
-      // 2. 建立剔除 C(2), Z(25), AB(27), AC(28) 後的欄位索引清單
       const keepIndexes = [];
       for (let i = 0; i < headerRow.length; i++) {
         if (!DELETE_INDEXES.includes(i)) {
@@ -379,18 +653,17 @@
 
       finalHeaders = keepIndexes.map(idx => headerRow[idx]);
 
-      // 取得關鍵欄位在原始列陣列中的 Index 索引
-      const orderIdIdx   = 0;  // A: 訂單編號
-      const optNameIdx   = 26; // AA: 商品選項名稱
-      const origADIdx    = 29; // AD: 商品原價
-      const origAEIdx    = 30; // AE: 商品活動價格
-      const parentSkuIdx = 31; // AF: 主商品貨號
-      const skuValIdx    = 32; // AG: 商品選項貨號
-      const qtyIdx       = 33; // AH: 數量
-      const addrIdx      = 37; // AL: 收件地址
-      const buyerNameIdx = 44; // AS: 收件者姓名
-      const bRemarkIdx   = 54; // BC: 買家備註
-      const remarkIdx    = 55; // BD: 備註
+      const orderIdIdx   = 0;
+      const optNameIdx   = 26;
+      const origADIdx    = 29;
+      const origAEIdx    = 30;
+      const parentSkuIdx = 31;
+      const skuValIdx    = 32;
+      const qtyIdx       = 33;
+      const addrIdx      = 37;
+      const buyerNameIdx = 44;
+      const bRemarkIdx   = 54;
+      const remarkIdx    = 55;
 
       processedRows = [];
       displayData = [];
@@ -398,22 +671,26 @@
       let mulCount = 0;
       const originalRowCount = rawRows.length - 1;
 
-      // 取得關鍵欄位在 finalHeaders (過濾後陣列) 中的新索引位址
       const newADIdx = finalHeaders.indexOf(headerRow[origADIdx]);
       const newAEIdx = finalHeaders.indexOf(headerRow[origAEIdx]);
       const newAFIdx = finalHeaders.indexOf(headerRow[parentSkuIdx]);
       const newAGIdx = finalHeaders.indexOf(headerRow[skuValIdx]);
       const newAHIdx = finalHeaders.indexOf(headerRow[qtyIdx]);
 
-      // 逐列處理資料
+      colIdxMap = {
+        orderId: finalHeaders.indexOf(headerRow[orderIdIdx]),
+        addr: finalHeaders.indexOf(headerRow[addrIdx]),
+        buyerName: finalHeaders.indexOf(headerRow[buyerNameIdx])
+      };
+
       for (let i = 1; i < rawRows.length; i++) {
         const row = rawRows[i];
         const orderId = String(row[orderIdIdx] || "").trim();
-        if (!orderId) continue; // 忽略無訂單編號的列
+        if (!orderId) continue;
 
         const optName   = row[optNameIdx] || "";
         const rawADVal  = row[origADIdx];
-        const intAD     = formatIntPrice(rawADVal); // 商品原價：無小數點整數
+        const intAD     = formatIntPrice(rawADVal);
         const origAE    = parseFloat(row[origAEIdx]) || 0;
         const origAH    = parseInt(row[qtyIdx], 10) || 1;
         const addr      = row[addrIdx] || "";
@@ -422,15 +699,12 @@
         const remark    = row[remarkIdx] || "";
         const skuVal    = String(row[skuValIdx] || "").trim();
 
-        // 建立濾除 4 個指定刪除欄位後的列資料模板
         const filteredRowTemplate = keepIndexes.map(idx => row[idx] !== undefined ? row[idx] : "");
 
-        // 規則一：AG 欄位 (商品選項貨號) 包含 "+" 多入組合拆行
         if (skuVal.includes("+")) {
           const skuParts = skuVal.split("+").map(s => s.trim()).filter(Boolean);
           plusCount++;
 
-          // 計算該組組合總共包含幾件商品
           let totalUnitsPerSet = 0;
           const parsedParts = skuParts.map(part => {
             let cleanSku = part;
@@ -444,21 +718,18 @@
             return { cleanSku, qty };
           });
 
-          // 活動價格除以總件數，商品原價維持原原始整數值
           const calcAE = formatPrice(origAE / totalUnitsPerSet);
 
           parsedParts.forEach(item => {
             const rowQty = origAH * item.qty;
-
             const newRow = [...filteredRowTemplate];
             if (newADIdx !== -1) newRow[newADIdx] = intAD;
             if (newAEIdx !== -1) newRow[newAEIdx] = calcAE;
-            if (newAFIdx !== -1) newRow[newAFIdx] = item.cleanSku; // 主商品貨號為純品號
-            if (newAGIdx !== -1) newRow[newAGIdx] = item.cleanSku; // 商品選項貨號同步為純品號
+            if (newAFIdx !== -1) newRow[newAFIdx] = item.cleanSku;
+            if (newAGIdx !== -1) newRow[newAGIdx] = item.cleanSku;
             if (newAHIdx !== -1) newRow[newAHIdx] = rowQty;
 
             processedRows.push(newRow);
-
             displayData.push({
               "訂單編號": orderId,
               "商品選項名稱": optName,
@@ -471,29 +742,29 @@
               "收件者姓名": buyerName,
               "買家備註": bRemark,
               "備註": remark,
+              "_origAddr": addr,
+              "_origBuyerName": buyerName,
+              "_pdfType": null,
               "_badge": "PLUS"
             });
           });
-        }
-        // 規則二：單一品號帶有 "x數字" 倍數商品 (無 + 號，例：2040000112x2)
-        else if (/[xX*]\d+$/.test(skuVal)) {
+        } else if (/[xX*]\d+$/.test(skuVal)) {
           const mulMatch = skuVal.match(/^(.*?)[xX*](\d+)$/);
           const cleanSku = mulMatch[1].trim();
           const mult = parseInt(mulMatch[2], 10) || 1;
           mulCount++;
 
           const calcQty = origAH * mult;
-          const calcAE  = formatPrice(origAE / mult); // 活動價格除以數量
+          const calcAE  = formatPrice(origAE / mult);
 
           const newRow = [...filteredRowTemplate];
           if (newADIdx !== -1) newRow[newADIdx] = intAD;
           if (newAEIdx !== -1) newRow[newAEIdx] = calcAE;
-          if (newAFIdx !== -1) newRow[newAFIdx] = cleanSku; // 主商品貨號為純品號
-          if (newAGIdx !== -1) newRow[newAGIdx] = skuVal;   // 商品選項貨號保留原字串 (如 2040000112x2)
+          if (newAFIdx !== -1) newRow[newAFIdx] = cleanSku;
+          if (newAGIdx !== -1) newRow[newAGIdx] = skuVal;
           if (newAHIdx !== -1) newRow[newAHIdx] = calcQty;
 
           processedRows.push(newRow);
-
           displayData.push({
             "訂單編號": orderId,
             "商品選項名稱": optName,
@@ -506,13 +777,13 @@
             "收件者姓名": buyerName,
             "買家備註": bRemark,
             "備註": remark,
+            "_origAddr": addr,
+            "_origBuyerName": buyerName,
+            "_pdfType": null,
             "_badge": "MUL"
           });
-        }
-        // 一般單一品號
-        else {
+        } else {
           const parentSku = String(row[parentSkuIdx] || "").trim() || skuVal;
-
           const newRow = [...filteredRowTemplate];
           if (newADIdx !== -1) newRow[newADIdx] = intAD;
           if (newAEIdx !== -1) newRow[newAEIdx] = origAE;
@@ -521,7 +792,6 @@
           if (newAHIdx !== -1) newRow[newAHIdx] = origAH;
 
           processedRows.push(newRow);
-
           displayData.push({
             "訂單編號": orderId,
             "商品選項名稱": optName,
@@ -534,26 +804,925 @@
             "收件者姓名": buyerName,
             "買家備註": bRemark,
             "備註": remark,
+            "_origAddr": addr,
+            "_origBuyerName": buyerName,
+            "_pdfType": null,
             "_badge": null
           });
         }
       }
 
-      // 更新統計數據
       document.getElementById("statOriginal").innerText = originalRowCount;
       document.getElementById("statPlus").innerText = `${plusCount} 筆`;
       document.getElementById("statMul").innerText = `${mulCount} 筆`;
       document.getElementById("statFinal").innerText = processedRows.length;
 
-      renderPreviewTable();
+      rebuildOrderMapAndSync();
 
-      // 顯示表格與操作介面
       document.getElementById("statsGrid").style.display = "grid";
       document.getElementById("actionBar").style.display = "flex";
       document.getElementById("tableContainer").style.display = "block";
     }
 
-    // 渲染資料預覽表 (呈現 11 個主要關注欄位)
+    async function ensureOcrWorker() {
+      if (ocrWorker) return ocrWorker;
+      if (!window.Tesseract) {
+        throw new Error("未載入 Tesseract.js OCR 引擎，請確認網路連線正常。");
+      }
+      ocrWorker = await Tesseract.createWorker("chi_tra+eng", 1, {
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm.js",
+        logger: m => {
+          if (ocrProgressCb && m && m.status) {
+            const pct = typeof m.progress === "number" ? Math.round(m.progress * 100) : null;
+            ocrProgressCb(m.status, pct);
+          }
+        }
+      });
+      return ocrWorker;
+    }
+
+    function cleanCjkText(str) {
+      return String(str || "")
+        .normalize("NFKC")
+        .replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "$1")
+        .replace(/([\u4e00-\u9fff])\s*([*＊])\s*([\u4e00-\u9fff])/g, "$1*$3")
+        .replace(/([\u4e00-\u9fff])\s+([:：,，])/g, "$1$2")
+        .replace(/([:：,，])\s+([\u4e00-\u9fff])/g, "$1$2")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    async function extractOcrSegmentsFromPage(page, fileName, pageNum, totalPages) {
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const scale = Math.min(4.0, Math.max(2.6, 1150 / Math.max(baseVp.width, 1)));
+      const viewport = page.getViewport({ scale });
+
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        let v = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        if (v > 215) v = 255;
+        else if (v < 95) v = 0;
+        else v = Math.round(((v - 95) / 120) * 255);
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      ctx.putImageData(imgData, 0, 0);
+
+      ocrProgressCb = (status, pct) => {
+        const labelMap = {
+          "loading tesseract core": "載入 OCR 核心",
+          "initializing tesseract": "初始化 OCR",
+          "loading language traineddata": "首次下載繁中字庫",
+          "initializing api": "啟動辨識引擎",
+          "recognizing text": "辨識圖片文字中"
+        };
+        const zhStatus = labelMap[status] || status;
+        const pctStr = pct !== null ? ` (${pct}%)` : "";
+        pdfLoadingTip.innerText = `[OCR] ${fileName} 第 ${pageNum}/${totalPages} 頁：${zhStatus}${pctStr}`;
+      };
+
+      const worker = await ensureOcrWorker();
+      const { data } = await worker.recognize(canvas);
+      ocrProgressCb = null;
+
+      const pw = canvas.width;
+      const ph = canvas.height;
+      const rawItems = [];
+
+      const words = Array.isArray(data.words) && data.words.length ? data.words : [];
+      if (words.length) {
+        for (const w of words) {
+          const text = String(w.text || "").normalize("NFKC").trim();
+          if (!text || !w.bbox) continue;
+          const x = w.bbox.x0;
+          const x1 = w.bbox.x1;
+          const y = ph - w.bbox.y1;
+          const y1 = ph - w.bbox.y0;
+          const h = Math.max(y1 - y, 8);
+          const width = Math.max(x1 - x, 4);
+          rawItems.push({ str: text, x, x1, y, y1, h, w: width });
+        }
+      } else if (Array.isArray(data.lines)) {
+        for (const line of data.lines) {
+          const text = cleanCjkText(line.text || "");
+          if (!text || !line.bbox) continue;
+          const x = line.bbox.x0;
+          const x1 = line.bbox.x1;
+          const y = ph - line.bbox.y1;
+          const y1 = ph - line.bbox.y0;
+          const h = Math.max(y1 - y, 8);
+          rawItems.push({ str: text, x, x1, y, y1, h, w: Math.max(x1 - x, 4) });
+        }
+      }
+
+      const segs = mergeSpatialItems(rawItems, true);
+      return { segs, pw, ph };
+    }
+
+    async function handlePdfFiles(files) {
+      const pdfs = files.filter(f => f.name.toLowerCase().endsWith(".pdf") || f.type === "application/pdf");
+      if (!pdfs.length) {
+        alert("請選擇 PDF 格式的託運單檔案。");
+        return;
+      }
+
+      pdfLoadingTip.style.display = "block";
+      pdfLoadingTip.innerText = `正在解析 ${pdfs.length} 個 PDF 檔案，請稍候...`;
+
+      try {
+        for (const file of pdfs) {
+          const arrayBuffer = await file.arrayBuffer();
+          const loadingTask = pdfjsLib.getDocument({
+            data: new Uint8Array(arrayBuffer),
+            cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/",
+            cMapPacked: true
+          });
+          const pdfDoc = await loadingTask.promise;
+
+          for (let p = 1; p <= pdfDoc.numPages; p++) {
+            pdfLoadingTip.innerText = `正在解析 ${file.name} 第 ${p}/${pdfDoc.numPages} 頁...`;
+            const page = await pdfDoc.getPage(p);
+            const viewport = page.getViewport({ scale: 1.0 });
+            const textContent = await page.getTextContent();
+            let segs = buildSpatialSegments(textContent);
+            let pw = viewport.width;
+            let ph = viewport.height;
+            let usedOcr = false;
+
+            const totalChars = segs.reduce((acc, s) => acc + s.str.replace(/\s+/g, "").length, 0);
+            if (totalChars < 12) {
+              const ocrRes = await extractOcrSegmentsFromPage(page, file.name, p, pdfDoc.numPages);
+              segs = ocrRes.segs;
+              pw = ocrRes.pw;
+              ph = ocrRes.ph;
+              usedOcr = true;
+            }
+
+            const parsedList = parseShippingPage(segs, pw, ph);
+            if (parsedList.length > 0) {
+              parsedList.forEach(item => {
+                const record = {
+                  fileName: file.name,
+                  pageNum: p,
+                  usedOcr,
+                  fuzzyMatched: false,
+                  ...item
+                };
+                const existIdx = pdfRecords.findIndex(r => r.orderId && r.orderId === record.orderId);
+                if (existIdx !== -1) {
+                  pdfRecords[existIdx] = record;
+                } else {
+                  pdfRecords.push(record);
+                }
+              });
+            } else {
+              pdfRecords.push({
+                fileName: file.name,
+                pageNum: p,
+                usedOcr,
+                fuzzyMatched: false,
+                type: "無法辨識",
+                orderId: "",
+                recipientName: "",
+                address: "",
+                storeAddress: "",
+                homeAddress: ""
+              });
+            }
+          }
+        }
+      } catch (err) {
+        console.error("PDF 解析錯誤：", err);
+        alert("部分 PDF 解析發生錯誤：" + (err.message || err));
+      } finally {
+        pdfLoadingTip.style.display = "none";
+      }
+
+      rebuildOrderMapAndSync();
+    }
+
+    function buildSpatialSegments(textContent) {
+      const rawItems = [];
+      for (const item of textContent.items) {
+        if (!item.str) continue;
+        const text = item.str.normalize("NFKC");
+        if (!text.trim()) continue;
+        const tx = item.transform || [1, 0, 0, 1, 0, 0];
+        const x = tx[4];
+        const y = tx[5];
+        const h = Math.max(Math.abs(tx[3]) || item.height || 10, 4);
+        const w = item.width || (text.length * h * 0.55);
+        rawItems.push({ str: text, x, x1: x + w, y, y1: y + h, h, w });
+      }
+      return mergeSpatialItems(rawItems, false);
+    }
+
+    function mergeSpatialItems(rawItems, isOcr) {
+      rawItems.sort((a, b) => {
+        const yDiff = Math.abs(b.y - a.y);
+        const thresh = isOcr ? Math.max(8, Math.min(a.h, b.h) * 0.45) : 2.5;
+        if (yDiff > thresh) return b.y - a.y;
+        return a.x - b.x;
+      });
+
+      const segs = [];
+      for (const it of rawItems) {
+        let merged = false;
+        const itMidY = (it.y + it.y1) / 2;
+        for (let i = segs.length - 1; i >= 0; i--) {
+          const prev = segs[i];
+          const prevMidY = (prev.y + prev.y1) / 2;
+          const minH = Math.min(prev.h, it.h);
+          const yTol = isOcr
+            ? Math.max(8, minH * 0.55)
+            : Math.max(3, minH * 0.45);
+          const sameLine = isOcr
+            ? Math.abs(prevMidY - itMidY) <= yTol
+            : Math.abs(prev.y - it.y) <= yTol;
+
+          if (sameLine) {
+            const gap = it.x - prev.x1;
+            const maxGap = isOcr
+              ? Math.max(14, minH * 0.95)
+              : Math.max(4.5, minH * 0.48);
+            const minGap = isOcr ? -minH * 0.4 : -3;
+
+            if (gap >= minGap && gap <= maxGap) {
+              const needSpace = gap > (isOcr ? minH * 0.28 : 1.8) && !prev.str.endsWith(" ") && !it.str.startsWith(" ");
+              prev.str = prev.str + (needSpace ? " " : "") + it.str;
+              prev.x1 = Math.max(prev.x1, it.x1);
+              prev.y = Math.min(prev.y, it.y);
+              prev.y1 = Math.max(prev.y1, it.y1);
+              prev.h = Math.max(prev.h, it.h);
+              prev.w = prev.x1 - prev.x;
+              merged = true;
+              break;
+            }
+          }
+        }
+        if (!merged) {
+          segs.push({ ...it });
+        }
+      }
+
+      segs.forEach(s => {
+        s.str = isOcr ? cleanCjkText(s.str) : s.str.replace(/\s+/g, " ").trim();
+      });
+      return segs.filter(s => s.str.length > 0);
+    }
+
+    function parseShippingPage(segs, pw, ph) {
+      if (!segs.length) return [];
+      const sorted = [...segs].sort((a, b) => (Math.abs(b.y - a.y) > ph * 0.008 ? b.y - a.y : a.x - b.x));
+      const fullText = sorted.map(s => s.str).join("\n");
+      const compact = fullText.replace(/\s+/g, "");
+      const upperCompact = compact.toUpperCase();
+
+      if (
+        compact.includes("統一超商") ||
+        upperCompact.includes("7-ELEVEN") ||
+        compact.includes("交貨便") ||
+        compact.includes("寄貨訂單編號") ||
+        compact.includes("大智通")
+      ) {
+        const oidSegs = segs.filter(s => /寄貨訂.?編號/.test(s.str));
+        if (oidSegs.length > 1) {
+          const results = [];
+          const halfW = pw / 2;
+          const halfH = ph / 2;
+          const quadrants = [
+            segs.filter(s => s.x < halfW && s.y >= halfH),
+            segs.filter(s => s.x >= halfW && s.y >= halfH),
+            segs.filter(s => s.x < halfW && s.y < halfH),
+            segs.filter(s => s.x >= halfW && s.y < halfH)
+          ];
+          quadrants.forEach(qSegs => {
+            const r = parse711Region(qSegs, halfW, halfH);
+            if (r) results.push(r);
+          });
+          return results;
+        }
+        const single = parse711Region(segs, pw, ph);
+        return single ? [single] : [];
+      }
+
+      if (compact.includes("店到家") || (upperCompact.includes("HD") && compact.includes("司機拍照"))) {
+        const r = parseHomeDelivery(segs, fullText, pw, ph);
+        return r ? [r] : [];
+      }
+
+      if (compact.includes("標準配送") || (compact.includes("蝦皮訂單編號") && /請收款|核對證件|免收款/.test(compact))) {
+        const r = parseStandardSPX(segs, fullText, pw, ph);
+        return r ? [r] : [];
+      }
+
+      if (
+        upperCompact.includes("HCT") ||
+        upperCompact.includes("HTC") ||
+        (compact.includes("收貨人") && compact.includes("寄件人")) ||
+        (compact.includes("蝦皮購物") && compact.includes("宅配"))
+      ) {
+        const r = parseHCT(segs, pw, ph);
+        return r ? [r] : [];
+      }
+
+      return [];
+    }
+
+    function extractOrderIdFromText(text, labelRegex) {
+      if (labelRegex) {
+        const m = text.match(labelRegex);
+        if (m) return m[1].replace(/[^A-Z0-9]/gi, "").toUpperCase();
+      }
+      const mShopee = text.match(/\b(2\d{5}[A-Z0-9]{8})\b/i);
+      if (mShopee) return mShopee[1].toUpperCase();
+      return "";
+    }
+
+    function parse711Region(segs, pw, ph) {
+      if (!segs.length) return null;
+      const sorted = [...segs].sort((a, b) => (Math.abs(b.y - a.y) > ph * 0.008 ? b.y - a.y : a.x - b.x));
+      const full = sorted.map(s => s.str).join("\n");
+
+      let orderId = extractOrderIdFromText(full, /寄貨訂.?編號\s*[:：.\s]*([A-Z0-9]{10,20})/i);
+      if (!orderId) {
+        const oidSeg = segs.find(s => /寄貨訂.?編號/.test(s.str));
+        if (oidSeg) {
+          const rightOid = segs
+            .filter(s => s.x >= oidSeg.x1 - oidSeg.h && Math.abs((s.y + s.y1) / 2 - (oidSeg.y + oidSeg.y1) / 2) <= oidSeg.h * 1.2)
+            .sort((a, b) => a.x - b.x)
+            .map(s => s.str)
+            .join("");
+          const m = rightOid.match(/([A-Z0-9]{10,20})/i);
+          if (m) orderId = m[1].toUpperCase();
+        }
+      }
+      if (!orderId) return null;
+
+      let recipientName = "";
+      const mName = full.match(/取件人\s*[:：.\s]\s*([^\s\n]+)/);
+      if (mName) {
+        recipientName = cleanCjkText(mName[1]).replace(/^[:：.˙·\-_\s]+/, "");
+      }
+      if (!recipientName) {
+        const nameAnchor = segs.find(s => /^取件人[:：.\s]*$/.test(s.str));
+        if (nameAnchor) {
+          const rightName = segs
+            .filter(s =>
+              s.x >= nameAnchor.x + nameAnchor.h * 0.5 &&
+              s.x <= nameAnchor.x1 + nameAnchor.h * 14 &&
+              Math.abs((s.y + s.y1) / 2 - (nameAnchor.y + nameAnchor.y1) / 2) <= nameAnchor.h * 1.8 &&
+              !/^[:：.˙·\-_\s]+$/.test(s.str)
+            )
+            .sort((a, b) => a.x - b.x);
+          if (rightName.length) {
+            recipientName = cleanCjkText(rightName.map(s => s.str).join("")).replace(/^[:：.˙·\-_\s]+/, "");
+          }
+        }
+      }
+
+      let address = "";
+
+      const directSeg = segs.find(s => /(?:取件\s*)?門市\s*[:：.˙·\-]*\s*[\u4e00-\u9fffA-Za-z0-9]/.test(s.str) && !/取件人|物流/.test(s.str));
+      if (directSeg) {
+        const m = directSeg.str.match(/(?:取件\s*)?門市\s*[:：.˙·\-]*\s*(.+)/);
+        if (m) address = cleanCjkText(m[1]).replace(/^[:：.˙·\-_\s]+/, "");
+      }
+
+      if (!address) {
+        const storeLabel = segs.find(s => /^(?:取件\s*)?門市[:：.˙·\-_\s]*$/.test(s.str));
+        const pickLabel = segs.find(s => /^取件[:：.˙·\-_\s]*$/.test(s.str));
+        const anchors = [storeLabel, pickLabel].filter(Boolean);
+
+        if (anchors.length) {
+          const bandBot = Math.min(...anchors.map(a => a.y));
+          const bandTop = Math.max(...anchors.map(a => a.y1));
+          const anchorRight = Math.max(...anchors.map(a => a.x1));
+          const refH = Math.max(...anchors.map(a => a.h), ph * 0.012);
+
+          const rightCands = segs
+            .filter(s => {
+              if (anchors.includes(s)) return false;
+              const midY = (s.y + s.y1) / 2;
+              const inBand = midY >= bandBot - refH * 1.4 && midY <= bandTop + refH * 1.4;
+              const isRight = s.x >= anchorRight - refH * 0.4 && s.x <= anchorRight + refH * 16;
+              if (!inBand || !isRight) return false;
+              const cleaned = s.str.replace(/^[:：.˙·\-_\s]+|[:：.˙·\-_\s]+$/g, "");
+              if (!cleaned) return false;
+              if (/取件人|物流|大智通|條碼|期限|廠商|寄貨|寄件|交貨便/.test(cleaned)) return false;
+              return true;
+            })
+            .sort((a, b) => a.x - b.x);
+
+          if (rightCands.length) {
+            address = cleanCjkText(rightCands.map(s => s.str).join(""))
+              .replace(/^[:：.˙·\-_\s]+/, "")
+              .trim();
+          }
+        }
+      }
+
+      if (!address) {
+        const m1 = full.match(/取件[\s\n:：.˙·\-]*門市[\s\n:：.˙·\-]*([\u4e00-\u9fffA-Za-z0-9]{1,12})/);
+        const m2 = full.match(/取件[\s\n]*[:：.˙·\-]+\s*([\u4e00-\u9fffA-Za-z0-9]{1,12})[\s\n]*門市/);
+        const m3 = full.match(/門市[\s\n:：.˙·\-]+([\u4e00-\u9fffA-Za-z0-9]{1,12})/);
+        const rawMatch = (m1 && m1[1]) || (m2 && m2[1]) || (m3 && m3[1]) || "";
+        if (rawMatch && !/取件人|物流|大智通/.test(rawMatch)) {
+          address = cleanCjkText(rawMatch);
+        }
+      }
+
+      return {
+        type: "統一超商",
+        orderId,
+        recipientName,
+        address,
+        storeAddress: address,
+        homeAddress: ""
+      };
+    }
+
+    function parseStandardSPX(segs, fullText, pw, ph) {
+      const orderId = extractOrderIdFromText(fullText, /蝦皮訂.?編號\s*[:：.\s]*([A-Z0-9]{10,20})/i);
+      const oidSeg = segs.find(s => /蝦皮訂.?編號/.test(s.str));
+      const orderY = oidSeg ? oidSeg.y : ph * 0.68;
+
+      let storeAddr = "";
+      const mergedStore = segs.find(
+        s => s.y < orderY && s.x < pw * 0.55 && /^\d{4}\s*[\u4e00-\u9fff]/.test(s.str)
+      );
+      if (mergedStore) {
+        storeAddr = cleanCjkText(mergedStore.str.replace(/^\d{4}\s*/, ""));
+      } else {
+        const codeSeg = segs
+          .filter(s => /^\d{4}$/.test(s.str) && s.y < orderY && s.x < pw * 0.35)
+          .sort((a, b) => b.y - a.y)[0];
+        if (codeSeg) {
+          const sameRow = segs
+            .filter(s =>
+              Math.abs((s.y + s.y1) / 2 - (codeSeg.y + codeSeg.y1) / 2) <= Math.max(codeSeg.h * 0.9, ph * 0.025) &&
+              s.x >= codeSeg.x1 - codeSeg.h * 0.25
+            )
+            .sort((a, b) => a.x - b.x);
+          if (sameRow.length) {
+            storeAddr = cleanCjkText(sameRow.map(s => s.str).join(" "));
+          }
+        }
+      }
+      if (!storeAddr) {
+        const fallbackStore = segs.find(
+          s =>
+            s.y < orderY &&
+            (s.str.includes("智取店") || (/[\u4e00-\u9fff]{2,}店$/.test(s.str) && !s.str.includes("店到店") && !s.str.includes("門市")))
+        );
+        if (fallbackStore) {
+          storeAddr = cleanCjkText(fallbackStore.str.replace(/^\d{4}\s*/, ""));
+        }
+      }
+
+      let recipientName = "";
+      const anchor = segs.find(s => /請收款結帳|收款結帳|核對證件|免收款|無須收款|請核對/.test(s.str));
+      if (anchor) {
+        const cands = segs
+          .filter(s =>
+            s.y > anchor.y + ph * 0.005 &&
+            s.y < anchor.y + ph * 0.24 &&
+            s.x >= pw * 0.42
+          )
+          .sort((a, b) => a.y - b.y);
+        for (const c of cands) {
+          const t = cleanCjkText(c.str).replace(/^[北中南東]\s+/, "");
+          if (/^\d{2,4}$/.test(t)) continue;
+          if (/[\u4e00-\u9fff]/.test(t) && t.length >= 2 && t.length <= 12 && !/(賣家|門市|標準|配送|智取店|結帳|證件|交寄)/.test(t)) {
+            recipientName = t;
+            break;
+          }
+        }
+      }
+      if (!recipientName) {
+        const rightCands = segs
+          .filter(s => s.x >= pw * 0.45 && s.y < orderY - ph * 0.14 && s.y > ph * 0.20)
+          .sort((a, b) => b.y - a.y);
+        for (const c of rightCands) {
+          const t = cleanCjkText(c.str).replace(/^[北中南東]\s+/, "");
+          if (/^\d{2,4}$/.test(t)) continue;
+          if (/^[\u4e00-\u9fff*○◯·A-Za-z]{2,10}$/.test(t) && /[\u4e00-\u9fff]/.test(t) && !/(賣家|門市|標準|配送|結帳|證件)/.test(t)) {
+            recipientName = t;
+            break;
+          }
+        }
+      }
+
+      if (!orderId && !recipientName && !storeAddr) return null;
+      return {
+        type: "標準配送",
+        orderId,
+        recipientName,
+        address: storeAddr,
+        storeAddress: storeAddr,
+        homeAddress: ""
+      };
+    }
+
+    function parseHomeDelivery(segs, fullText, pw, ph) {
+      const orderId = extractOrderIdFromText(fullText, /蝦皮訂.?編號\s*[:：.\s]*([A-Z0-9]{10,20})/i);
+      const oidSeg = segs.find(s => /蝦皮訂.?編號/.test(s.str));
+      const orderY = oidSeg ? oidSeg.y : ph * 0.65;
+
+      let storeAddr = "";
+      let storeY = orderY - ph * 0.07;
+      const mergedStore = segs.find(
+        s => s.y < orderY && s.y > orderY - ph * 0.18 && s.x < pw * 0.45 && /^\d{4}\s*[\u4e00-\u9fff]/.test(s.str)
+      );
+      if (mergedStore) {
+        storeAddr = cleanCjkText(mergedStore.str).replace(/^(\d{4})\s+/, "$1");
+        storeY = mergedStore.y;
+      } else {
+        const codeSeg = segs
+          .filter(s => /^\d{4}$/.test(s.str) && s.y < orderY && s.y > orderY - ph * 0.18 && s.x < pw * 0.35)
+          .sort((a, b) => b.y - a.y)[0];
+        if (codeSeg) {
+          const sameRow = segs
+            .filter(s =>
+              Math.abs((s.y + s.y1) / 2 - (codeSeg.y + codeSeg.y1) / 2) <= Math.max(codeSeg.h * 0.9, ph * 0.028) &&
+              s.x >= codeSeg.x1 - codeSeg.h * 0.25
+            )
+            .sort((a, b) => a.x - b.x);
+          if (sameRow.length) {
+            const rest = cleanCjkText(sameRow.map(s => s.str).join(" "));
+            storeAddr = `${codeSeg.str}${rest}`;
+            storeY = codeSeg.y;
+          }
+        }
+      }
+      if (!storeAddr) {
+        const smartSeg = segs.find(s => s.y < orderY && s.str.includes("智取店"));
+        if (smartSeg) {
+          storeAddr = cleanCjkText(smartSeg.str).replace(/^(\d{4})\s+/, "$1");
+          storeY = smartSeg.y;
+        }
+      }
+
+      let homeAddr = "";
+      const addrCands = segs
+        .filter(s => s.y < storeY - ph * 0.008 && s.y > storeY - ph * 0.15 && s.x < pw * 0.45)
+        .sort((a, b) => b.y - a.y);
+      for (const c of addrCands) {
+        const cleaned = cleanCjkText(c.str).replace(/^[【\[]+/, "");
+        if (/[縣市].*?[區鄉鎮市]|[路街道巷弄號樓]/.test(cleaned) && !/^住家/.test(cleaned)) {
+          homeAddr = cleaned;
+          break;
+        }
+      }
+
+      let recipientName = "";
+      const photoAnchor = segs.find(s => /司機|拍照|備存/.test(s.str));
+      if (photoAnchor) {
+        const abovePhoto = segs
+          .filter(s =>
+            s.x >= pw * 0.48 &&
+            s.y > photoAnchor.y + ph * 0.004 &&
+            s.y < photoAnchor.y + ph * 0.14
+          )
+          .sort((a, b) => a.y - b.y);
+        for (const c of abovePhoto) {
+          const t = cleanCjkText(c.str);
+          if (/^\d{2,4}$/.test(t)) continue;
+          if (/(司機|拍照|備存|賣家|TW\d|202\d)/.test(t)) continue;
+          if (/[\u4e00-\u9fff]/.test(t) && t.length >= 2 && t.length <= 10) {
+            recipientName = t;
+            break;
+          }
+        }
+      }
+      if (!recipientName) {
+        const rightCands = segs
+          .filter(s => s.x >= pw * 0.48 && s.y < orderY - ph * 0.10 && s.y > ph * 0.22)
+          .sort((a, b) => b.y - a.y);
+        for (const c of rightCands) {
+          const t = cleanCjkText(c.str);
+          if (/^\d{2,4}$/.test(t)) continue;
+          if (/(司機|拍照|備存|賣家|TW\d|202\d|住家|管理室|代收)/.test(t)) continue;
+          if (/^[\u4e00-\u9fff*○◯·A-Za-z]{2,10}$/.test(t) && /[\u4e00-\u9fff]/.test(t)) {
+            recipientName = t;
+            break;
+          }
+        }
+      }
+
+      if (!orderId && !recipientName && !storeAddr && !homeAddr) return null;
+      return {
+        type: "店到家宅配",
+        orderId,
+        recipientName,
+        address: storeAddr || homeAddr,
+        storeAddress: storeAddr,
+        homeAddress: homeAddr
+      };
+    }
+
+    function parseHCT(segs, pw, ph) {
+      const shouSegs = segs.filter(s => /^(收|貨|收貨人)$/.test(s.str) && s.x < pw * 0.22);
+      const beiSegs  = segs.filter(s => /^(備|註|備註)$/.test(s.str) && s.x < pw * 0.22);
+      const jiSegs   = segs.filter(s => /^(寄|件|寄件人)$/.test(s.str) && s.x < pw * 0.22);
+      const zhaiSeg  = segs.find(s => s.str.includes("宅配") && s.x < pw * 0.45);
+
+      const labelRightX = Math.max(
+        pw * 0.11,
+        ...shouSegs.map(s => s.x1),
+        ...jiSegs.map(s => s.x1)
+      );
+      const contentRightX = pw * 0.72;
+
+      const sndTop = beiSegs.length
+        ? Math.min(...beiSegs.map(s => s.y))
+        : (jiSegs.length ? Math.max(...jiSegs.map(s => s.y1)) + ph * 0.08 : ph * 0.38);
+
+      const sndLines = segs
+        .filter(s => s.x >= labelRightX - pw * 0.02 && s.x < contentRightX && s.y < sndTop)
+        .sort((a, b) => b.y - a.y);
+
+      let orderId = "";
+      let orderY = sndTop;
+      for (const s of sndLines) {
+        const t = s.str.replace(/\s+/g, "").toUpperCase();
+        if (/^[A-Z0-9]{12,18}$/.test(t) && /[A-Z]/.test(t) && /\d/.test(t)) {
+          orderId = t;
+          orderY = s.y1;
+          break;
+        }
+      }
+      if (!orderId) {
+        const lowerFull = segs
+          .filter(s => s.y < ph * 0.48 && s.x < contentRightX)
+          .sort((a, b) => b.y - a.y)
+          .map(s => s.str)
+          .join("\n");
+        orderId = extractOrderIdFromText(lowerFull);
+        if (orderId) {
+          const hit = segs.find(s => s.str.replace(/\s+/g, "").toUpperCase().includes(orderId));
+          if (hit) orderY = hit.y1;
+        }
+      }
+      if (!orderId && sndLines.length) {
+        orderId = sndLines[0].str.replace(/\s+/g, "").toUpperCase();
+        orderY = sndLines[0].y1;
+      }
+
+      const recTop = zhaiSeg
+        ? zhaiSeg.y
+        : (shouSegs.length ? Math.max(...shouSegs.map(s => s.y1)) + ph * 0.06 : ph * 0.62);
+      const recBot = beiSegs.length
+        ? Math.max(...beiSegs.map(s => s.y1)) + ph * 0.005
+        : Math.max(orderY + ph * 0.05, ph * 0.34);
+
+      const recLines = segs
+        .filter(s => s.x >= labelRightX - pw * 0.02 && s.x < contentRightX && s.y >= recBot && s.y < recTop)
+        .sort((a, b) => b.y - a.y)
+        .filter(s => !/^(宅配|收貨人|備註|寄件人|蝦皮購物|\d{8,12})$/.test(s.str.replace(/\s+/g, "")));
+
+      let recipientName = "";
+      const addrParts = [];
+
+      for (const line of recLines) {
+        const t = cleanCjkText(line.str);
+        if (!t) continue;
+        if (/^[\d*\-+\s()$]{7,}$/.test(t) || /^886\d/.test(t.replace(/\s+/g, ""))) continue;
+
+        if (!recipientName && !/[縣市區鄉鎮路街道巷弄號樓]/.test(t) && /[\u4e00-\u9fff]/.test(t) && t.length <= 12) {
+          recipientName = t;
+          continue;
+        }
+        if (/[縣市區鄉鎮路街道巷弄號樓]/.test(t) || recipientName) {
+          addrParts.push(t);
+        }
+      }
+      const address = addrParts.join("").replace(/\s+/g, "");
+
+      if (!orderId && !recipientName && !address) return null;
+      return {
+        type: "HCT 新竹物流",
+        orderId,
+        recipientName,
+        address,
+        storeAddress: "",
+        homeAddress: address
+      };
+    }
+
+    function levenshtein(a, b) {
+      const m = a.length, n = b.length;
+      if (Math.abs(m - n) > 2) return 99;
+      const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+      for (let i = 0; i <= m; i++) dp[i][0] = i;
+      for (let j = 0; j <= n; j++) dp[0][j] = j;
+      for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+        }
+      }
+      return dp[m][n];
+    }
+
+    function rebuildOrderMapAndSync() {
+      const excelOrderSet = new Set(
+        displayData.map(d => String(d["訂單編號"] || "").trim().toUpperCase()).filter(Boolean)
+      );
+
+      pdfOrderMap.clear();
+      pdfRecords.forEach(rec => {
+        let key = String(rec.orderId || "").trim().toUpperCase();
+        rec.fuzzyMatched = false;
+
+        if (key && excelOrderSet.size > 0 && !excelOrderSet.has(key) && rec.usedOcr && key.length >= 10) {
+          let bestId = "";
+          let bestDist = 3;
+          let tie = false;
+          for (const oid of excelOrderSet) {
+            const dist = levenshtein(key, oid);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestId = oid;
+              tie = false;
+            } else if (dist === bestDist) {
+              tie = true;
+            }
+          }
+          if (bestId && !tie && bestDist <= 2) {
+            rec.orderId = bestId;
+            rec.fuzzyMatched = true;
+            key = bestId;
+          }
+        }
+
+        if (key) {
+          pdfOrderMap.set(key, rec);
+        }
+      });
+
+      applyPdfMatchesToOrders();
+      renderPdfPanel();
+      if (displayData.length) {
+        renderPreviewTable();
+      }
+    }
+
+    function getEffectiveAddress(record) {
+      if (record.type === "店到家宅配") {
+        const mode = document.getElementById("hdAddrMode").value;
+        if (mode === "home") {
+          return record.homeAddress || record.storeAddress || record.address || "";
+        }
+        if (mode === "both") {
+          if (record.storeAddress && record.homeAddress) {
+            return `${record.storeAddress} (${record.homeAddress})`;
+          }
+          return record.storeAddress || record.homeAddress || record.address || "";
+        }
+        return record.storeAddress || record.homeAddress || record.address || "";
+      }
+      return record.address || "";
+    }
+
+    function applyPdfMatchesToOrders() {
+      let matchedRowCount = 0;
+
+      for (let i = 0; i < displayData.length; i++) {
+        const dRow = displayData[i];
+        const pRow = processedRows[i];
+        const oidKey = String(dRow["訂單編號"] || "").trim().toUpperCase();
+        const match = pdfOrderMap.get(oidKey);
+
+        if (match) {
+          const filledName = match.recipientName || dRow._origBuyerName;
+          const filledAddr = getEffectiveAddress(match) || dRow._origAddr;
+
+          dRow["收件者姓名"] = filledName;
+          dRow["收件地址"] = filledAddr;
+          dRow._pdfType = match.type;
+
+          if (colIdxMap.buyerName !== -1 && pRow) pRow[colIdxMap.buyerName] = filledName;
+          if (colIdxMap.addr !== -1 && pRow) pRow[colIdxMap.addr] = filledAddr;
+
+          matchedRowCount++;
+        } else {
+          dRow["收件者姓名"] = dRow._origBuyerName;
+          dRow["收件地址"] = dRow._origAddr;
+          dRow._pdfType = null;
+
+          if (colIdxMap.buyerName !== -1 && pRow) pRow[colIdxMap.buyerName] = dRow._origBuyerName;
+          if (colIdxMap.addr !== -1 && pRow) pRow[colIdxMap.addr] = dRow._origAddr;
+        }
+      }
+
+      document.getElementById("statPdfMatched").innerText = `${matchedRowCount} 列`;
+    }
+
+    function renderPdfPanel() {
+      const panel = document.getElementById("pdfPanel");
+      if (!pdfRecords.length) {
+        panel.style.display = "none";
+        return;
+      }
+      panel.style.display = "block";
+
+      const excelOrderCounts = new Map();
+      displayData.forEach(d => {
+        const k = String(d["訂單編號"] || "").trim().toUpperCase();
+        excelOrderCounts.set(k, (excelOrderCounts.get(k) || 0) + 1);
+      });
+
+      let matchedOrders = 0;
+      const tbody = document.getElementById("pdfTbody");
+      tbody.innerHTML = "";
+
+      pdfRecords.forEach((rec, idx) => {
+        const key = (rec.orderId || "").toUpperCase();
+        const hitRows = key ? (excelOrderCounts.get(key) || 0) : 0;
+        if (hitRows > 0) matchedOrders++;
+
+        let statusHtml = "";
+        if (!displayData.length) {
+          statusHtml = `<span class="badge badge-wait">等待匯入 Excel</span>`;
+        } else if (hitRows > 0) {
+          const fuzzyNote = rec.fuzzyMatched ? "・OCR校正" : "";
+          statusHtml = `<span class="badge badge-ok">已回填 Excel（${hitRows} 列${fuzzyNote}）</span>`;
+        } else {
+          statusHtml = `<span class="badge badge-warn">Excel 無此訂單編號</span>`;
+        }
+
+        const ocrBadge = rec.usedOcr ? `<span class="badge badge-ocr">OCR</span>` : "";
+        const effectiveAddr = getEffectiveAddress(rec);
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${escapeHtml(rec.fileName)} <span style="color:#94a3b8;">(P.${rec.pageNum})</span> ${ocrBadge}</td>
+          <td>${renderCarrierBadge(rec.type)}</td>
+          <td class="editable-cell" contenteditable="true" data-idx="${idx}" data-field="orderId"><strong>${escapeHtml(rec.orderId || "")}</strong></td>
+          <td class="editable-cell" contenteditable="true" data-idx="${idx}" data-field="recipientName">${escapeHtml(rec.recipientName || "")}</td>
+          <td class="editable-cell" contenteditable="true" data-idx="${idx}" data-field="address">${escapeHtml(effectiveAddr || "")}</td>
+          <td>${statusHtml}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      tbody.querySelectorAll(".editable-cell").forEach(cell => {
+        cell.addEventListener("blur", (e) => {
+          const idx = parseInt(e.target.dataset.idx, 10);
+          const field = e.target.dataset.field;
+          const val = e.target.innerText.trim();
+          const rec = pdfRecords[idx];
+          if (!rec) return;
+
+          if (field === "orderId") {
+            rec.orderId = val.toUpperCase();
+          } else if (field === "recipientName") {
+            rec.recipientName = val;
+          } else if (field === "address") {
+            rec.address = val;
+            if (rec.type === "店到家宅配") {
+              const mode = document.getElementById("hdAddrMode").value;
+              if (mode === "home") rec.homeAddress = val;
+              else rec.storeAddress = val;
+            }
+          }
+          rebuildOrderMapAndSync();
+        });
+      });
+
+      const summary = displayData.length
+        ? `共解析 ${pdfRecords.length} 筆託運單，成功匹配 ${matchedOrders} 筆訂單`
+        : `已解析 ${pdfRecords.length} 筆託運單（匯入 Excel 後將自動匹配填入）`;
+      document.getElementById("pdfSummaryText").innerText = summary;
+    }
+
+    function renderCarrierBadge(type) {
+      if (type === "統一超商") return `<span class="badge badge-711">統一超商</span>`;
+      if (type === "標準配送") return `<span class="badge badge-spx">標準配送</span>`;
+      if (type === "HCT 新竹物流") return `<span class="badge badge-hct">HCT 新竹物流</span>`;
+      if (type === "店到家宅配") return `<span class="badge badge-hd">店到家宅配</span>`;
+      return `<span class="badge badge-warn">${escapeHtml(type)}</span>`;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
     function renderPreviewTable() {
       const tbody = document.getElementById("previewTbody");
       tbody.innerHTML = "";
@@ -568,37 +1737,56 @@
           badgeHtml = `<span class="badge badge-mul">x組合數量倍增</span>`;
         }
 
+        const filledClass = row._pdfType ? "cell-filled" : "";
+        const carrierTag = row._pdfType ? renderCarrierBadge(row._pdfType) : "";
+
         tr.innerHTML = `
-          <td><strong>${row["訂單編號"]}</strong></td>
-          <td>${row["商品選項名稱"]}</td>
-          <td>${row["商品原價"]}</td>
-          <td style="color: #ee4d2d; font-weight: bold;">${row["商品活動價格"]}</td>
-          <td>${row["主商品貨號"]}</td>
-          <td>${row["商品選項貨號"]} ${badgeHtml}</td>
-          <td><strong>${row["數量"]}</strong></td>
-          <td>${row["收件地址"]}</td>
-          <td>${row["收件者姓名"]}</td>
-          <td>${row["買家備註"]}</td>
-          <td>${row["備註"]}</td>
+          <td><strong>${escapeHtml(row["訂單編號"])}</strong> ${carrierTag}</td>
+          <td>${escapeHtml(row["商品選項名稱"])}</td>
+          <td>${escapeHtml(row["商品原價"])}</td>
+          <td style="color: #ee4d2d; font-weight: bold;">${escapeHtml(row["商品活動價格"])}</td>
+          <td>${escapeHtml(row["主商品貨號"])}</td>
+          <td>${escapeHtml(row["商品選項貨號"])} ${badgeHtml}</td>
+          <td><strong>${escapeHtml(row["數量"])}</strong></td>
+          <td class="${filledClass}">${escapeHtml(row["收件地址"])}</td>
+          <td class="${filledClass}">${escapeHtml(row["收件者姓名"])}</td>
+          <td>${escapeHtml(row["買家備註"])}</td>
+          <td>${escapeHtml(row["備註"])}</td>
         `;
         tbody.appendChild(tr);
       });
     }
 
-    // 下載轉換後的 Excel XLSX（保留完整原始欄位，僅隱藏非 11 個目標欄位）
     document.getElementById("downloadBtn").addEventListener("click", () => {
       if (!processedRows.length) return;
 
       const fullExportData = [finalHeaders, ...processedRows];
       const worksheet = XLSX.utils.aoa_to_sheet(fullExportData);
 
-      // 設定欄位隱藏狀態 (!cols)
-      const colProperties = finalHeaders.map(headerName => {
-        const isVisible = TARGET_HEADERS.includes(headerName);
-        return { hidden: !isVisible };
+      worksheet["!cols"] = finalHeaders.map((headerName, idx) => {
+        const colLetter = indexToExcelCol(idx);
+        const isVisible = VISIBLE_EXPORT_COLS.has(colLetter);
+        if (!isVisible) {
+          return { hidden: true };
+        }
+        const widthMap = {
+          "A": 20,
+          "B": 14,
+          "C": 16,
+          "E": 18,
+          "X": 28,
+          "Y": 24,
+          "Z": 12,
+          "AA": 14,
+          "AB": 18,
+          "AC": 20,
+          "AD": 10,
+          "AH": 32,
+          "AO": 16,
+          "AP": 18
+        };
+        return { hidden: false, wch: widthMap[colLetter] || 16 };
       });
-
-      worksheet['!cols'] = colProperties;
 
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, "打單資料");
