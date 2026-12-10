@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>蝦皮打單資料自動轉單工具（含託運單 PDF 與合併圖片標籤自動回填）</title>
-  <!-- 載入 SheetJS Excel 處理核心 -->
+  <title>蝦皮打單資料自動轉單工具（含自動解密、託運單 PDF 與合併圖片標籤回填）</title>
+  <!-- 載入 SheetJS Excel 處理核心（含 CFB 容器解析） -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- 載入 CryptoJS（供瀏覽器端自動解密蝦皮加密 Excel，相容直接雙擊 file:// 本機開啟） -->
+  <script src="https://cdn.jsdelivr.net/npm/crypto-js@4.2.0/crypto-js.min.js"></script>
   <!-- 載入 PDF.js 核心與 Worker（相容直接雙擊 file:// 本機開啟） -->
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"></script>
@@ -113,6 +115,37 @@
     .pdf-box .step-tag {
       background: #dbeafe;
       color: #1d4ed8;
+    }
+
+    .decrypt-bar {
+      margin: 12px auto 2px auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #fff7ed;
+      border: 1px solid #fed7aa;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: #9a3412;
+      cursor: default;
+    }
+
+    .decrypt-bar input {
+      width: 100px;
+      padding: 4px 8px;
+      border: 1px solid #fdba74;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #1e293b;
+      background: #ffffff;
+      text-align: center;
+    }
+
+    .decrypt-bar input:focus {
+      outline: 2px solid var(--primary);
+      border-color: var(--primary);
     }
 
     .upload-btn {
@@ -356,16 +389,17 @@
       margin-left: 4px;
     }
 
-    .badge-plus { background-color: var(--badge-plus); color: var(--badge-plus-text); }
-    .badge-mul  { background-color: var(--badge-mul); color: var(--badge-mul-text); }
-    .badge-711  { background-color: #dcfce7; color: #166534; }
-    .badge-spx  { background-color: #ffedd5; color: #9a3412; }
-    .badge-hct  { background-color: #e0e7ff; color: #3730a3; }
-    .badge-hd   { background-color: #fae8ff; color: #86198f; }
-    .badge-ocr  { background-color: #fef9c3; color: #854d0e; }
-    .badge-ok   { background-color: var(--success-bg); color: var(--success-text); }
-    .badge-warn { background-color: var(--warn-bg); color: var(--warn-text); }
-    .badge-wait { background-color: #f1f5f9; color: #64748b; }
+    .badge-plus    { background-color: var(--badge-plus); color: var(--badge-plus-text); }
+    .badge-mul     { background-color: var(--badge-mul); color: var(--badge-mul-text); }
+    .badge-711     { background-color: #dcfce7; color: #166534; }
+    .badge-spx     { background-color: #ffedd5; color: #9a3412; }
+    .badge-hct     { background-color: #e0e7ff; color: #3730a3; }
+    .badge-hd      { background-color: #fae8ff; color: #86198f; }
+    .badge-ocr     { background-color: #fef9c3; color: #854d0e; }
+    .badge-ok      { background-color: var(--success-bg); color: var(--success-text); }
+    .badge-warn    { background-color: var(--warn-bg); color: var(--warn-text); }
+    .badge-wait    { background-color: #f1f5f9; color: #64748b; }
+    .badge-decrypt { background-color: #dcfce7; color: #15803d; }
 
     .loading-tip {
       display: none;
@@ -374,6 +408,14 @@
       color: var(--pdf-accent);
       font-weight: 600;
     }
+
+    .loading-tip.excel-tip {
+      color: var(--primary);
+    }
+
+    .loading-tip.excel-tip.success {
+      color: var(--success-text);
+    }
   </style>
 </head>
 <body>
@@ -381,19 +423,26 @@
   <div class="container">
     <div class="header">
       <h1>蝦皮訂單打單資料自動轉單工具</h1>
-      <p>支援多入組合拆行、單入倍增、活動價平攤，以及單張/多筆託運單 PDF（含純圖片 4x6 滿版標籤 OCR）自動回填姓名與地址</p>
+      <p>支援加密 Excel 自動解密轉單、多入組合拆行、單入倍增、活動價平攤，以及單張/多筆託運單 PDF（含純圖片 4x6 滿版標籤 OCR）自動回填姓名與地址</p>
     </div>
 
     <div class="upload-grid">
       <div class="upload-box" id="dropArea">
-        <span class="step-tag">步驟 1｜蝦皮訂單 Excel</span>
+        <span class="step-tag">步驟 1｜蝦皮訂單 Excel（支援自動解密）</span>
         <input type="file" id="fileInput" accept=".xlsx, .xls, .csv" />
         <svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" fill="#94a3b8" viewBox="0 0 24 24" style="margin-top: 8px; margin-bottom: 8px;">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm1 14h-3v3h-2v-3H7v-2h3v-3h2v3h3v2zm-2-9V3.5L18.5 9H13z"/>
         </svg>
         <h3 style="margin: 0 0 6px 0; color: #334155;">點擊或拖曳蝦皮 Excel 訂單報表</h3>
-        <p style="margin: 0; color: #64748b; font-size: 13px;">支援 .xlsx、.xls、.csv 格式</p>
-        <span class="upload-btn">選擇 Excel 檔案</span>
+        <p style="margin: 0; color: #64748b; font-size: 13px;">支援加密／未加密 .xlsx、.xls、.csv，匯入即自動解密並完成轉換</p>
+        <div class="decrypt-bar" id="decryptBar">
+          <span>自動解密密碼：</span>
+          <input type="text" id="excelPasswordInput" value="721269" placeholder="輸入密碼" autocomplete="off" />
+        </div>
+        <div>
+          <span class="upload-btn">選擇 Excel 檔案</span>
+        </div>
+        <div class="loading-tip excel-tip" id="excelLoadingTip"></div>
       </div>
 
       <div class="upload-box pdf-box" id="pdfDropArea">
@@ -542,6 +591,14 @@
 
     const dropArea = document.getElementById("dropArea");
     const fileInput = document.getElementById("fileInput");
+    const decryptBar = document.getElementById("decryptBar");
+    const excelPasswordInput = document.getElementById("excelPasswordInput");
+    const excelLoadingTip = document.getElementById("excelLoadingTip");
+
+    // 防止點擊密碼輸入區時誤觸發檔案選擇視窗
+    ["click", "mousedown", "keydown"].forEach(evt => {
+      decryptBar.addEventListener(evt, (e) => e.stopPropagation());
+    });
 
     dropArea.addEventListener("click", () => fileInput.click());
     dropArea.addEventListener("dragover", (e) => {
@@ -606,25 +663,468 @@
       if (displayData.length) renderPreviewTable();
     });
 
-    function handleFile(file) {
-      uploadFileName = file.name.replace(/\.[^/.]+$/, "");
-      document.getElementById("fileNameDisplay").innerText = `檔案來源：${file.name}`;
+    /* =====================================================================
+     * 蝦皮加密 Excel 瀏覽器端自動解密引擎（支援 ECMA-376 Agile & Standard）
+     * ===================================================================== */
+    function isOle2Container(bytes) {
+      if (!bytes || bytes.length < 8) return false;
+      return (
+        bytes[0] === 0xD0 && bytes[1] === 0xCF &&
+        bytes[2] === 0x11 && bytes[3] === 0xE0 &&
+        bytes[4] === 0xA1 && bytes[5] === 0xB1 &&
+        bytes[6] === 0x1A && bytes[7] === 0xE1
+      );
+    }
 
-      const reader = new FileReader();
-      reader.onload = function(e) {
-        const data = new Uint8Array(e.target.result);
-        const workbook = XLSX.read(data, { type: "array" });
+    function concatUint8(a, b) {
+      const out = new Uint8Array(a.length + b.length);
+      out.set(a, 0);
+      out.set(b, a.length);
+      return out;
+    }
+
+    function uint32ToLEBytes(num) {
+      return new Uint8Array([
+        num & 0xff,
+        (num >>> 8) & 0xff,
+        (num >>> 16) & 0xff,
+        (num >>> 24) & 0xff
+      ]);
+    }
+
+    function passwordToUtf16LE(password) {
+      const bytes = new Uint8Array(password.length * 2);
+      for (let i = 0; i < password.length; i++) {
+        const code = password.charCodeAt(i);
+        bytes[i * 2] = code & 0xff;
+        bytes[i * 2 + 1] = (code >>> 8) & 0xff;
+      }
+      return bytes;
+    }
+
+    function base64ToUint8(b64) {
+      const bin = atob(String(b64 || "").replace(/\s+/g, ""));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    }
+
+    function padOrTruncate(bytes, targetLen, padByte = 0x36) {
+      const out = new Uint8Array(targetLen);
+      if (bytes.length >= targetLen) {
+        out.set(bytes.subarray(0, targetLen));
+      } else {
+        out.set(bytes);
+        out.fill(padByte, bytes.length);
+      }
+      return out;
+    }
+
+    function bytesEqual(a, b, len) {
+      if (a.length < len || b.length < len) return false;
+      for (let i = 0; i < len; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    function uint8ToWordArray(u8) {
+      const len = u8.length;
+      const words = new Array(Math.ceil(len / 4)).fill(0);
+      for (let i = 0; i < len; i++) {
+        words[i >>> 2] |= (u8[i] & 0xff) << (24 - (i % 4) * 8);
+      }
+      return CryptoJS.lib.WordArray.create(words, len);
+    }
+
+    function wordArrayToUint8(wa) {
+      const len = wa.sigBytes;
+      const words = wa.words;
+      const out = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        out[i] = (words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
+      }
+      return out;
+    }
+
+    function getHashFn(algName) {
+      const upper = String(algName || "SHA512").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (upper === "SHA512") return CryptoJS.SHA512;
+      if (upper === "SHA384") return CryptoJS.SHA384;
+      if (upper === "SHA256") return CryptoJS.SHA256;
+      if (upper === "SHA1")   return CryptoJS.SHA1;
+      if (upper === "MD5")    return CryptoJS.MD5;
+      throw new Error(`不支援的雜湊演算法：${algName}`);
+    }
+
+    function hashBytes(algName, bytes) {
+      const fn = getHashFn(algName);
+      return wordArrayToUint8(fn(uint8ToWordArray(bytes)));
+    }
+
+    function aesDecryptBytes(cipherBytes, keyBytes, ivBytes, mode) {
+      const keyWA = uint8ToWordArray(keyBytes);
+      const ctWA = uint8ToWordArray(cipherBytes);
+      const cfg = {
+        mode: mode,
+        padding: CryptoJS.pad.NoPadding
+      };
+      if (ivBytes) {
+        cfg.iv = uint8ToWordArray(ivBytes);
+      }
+      const plainWA = CryptoJS.AES.decrypt({ ciphertext: ctWA }, keyWA, cfg);
+      return wordArrayToUint8(plainWA);
+    }
+
+    async function spinHashKey(hashAlg, saltBytes, pwBytes, spinCount, onProgress) {
+      const hashFn = getHashFn(hashAlg);
+      let hWA = hashFn(uint8ToWordArray(concatUint8(saltBytes, pwBytes)));
+      const hSigBytes = hWA.sigBytes;
+      const hWordCount = hSigBytes >>> 2;
+      const stepWords = new Array(1 + hWordCount);
+      const stepWA = CryptoJS.lib.WordArray.create(stepWords, 4 + hSigBytes);
+
+      for (let i = 0; i < spinCount; i++) {
+        stepWords[0] =
+          ((i & 0xff) << 24) |
+          (((i >>> 8) & 0xff) << 16) |
+          (((i >>> 16) & 0xff) << 8) |
+          ((i >>> 24) & 0xff);
+        for (let w = 0; w < hWordCount; w++) {
+          stepWords[w + 1] = hWA.words[w];
+        }
+        stepWA.words = stepWords;
+        stepWA.sigBytes = 4 + hSigBytes;
+        hWA = hashFn(stepWA);
+
+        if (onProgress && (i & 0x1fff) === 0x1fff) {
+          onProgress(Math.round(((i + 1) / spinCount) * 100));
+          await new Promise(r => setTimeout(r, 0));
+        }
+      }
+      return wordArrayToUint8(hWA);
+    }
+
+    async function decryptAgilePackage(infoBytes, pkgBytes, password, onProgress) {
+      const xmlStr = new TextDecoder("utf-8")
+        .decode(infoBytes.subarray(8))
+        .replace(/\0+$/g, "")
+        .trim();
+      const xmlDoc = new DOMParser().parseFromString(xmlStr, "application/xml");
+
+      const keyDataEl =
+        xmlDoc.getElementsByTagName("keyData")[0] ||
+        xmlDoc.getElementsByTagNameNS("*", "keyData")[0];
+      const encKeyEl =
+        xmlDoc.getElementsByTagName("p:encryptedKey")[0] ||
+        xmlDoc.getElementsByTagName("encryptedKey")[0] ||
+        xmlDoc.getElementsByTagNameNS("*", "encryptedKey")[0];
+
+      if (!keyDataEl || !encKeyEl) {
+        throw new Error("無法解析 Agile 加密資訊 XML。");
+      }
+
+      const kdSalt = base64ToUint8(keyDataEl.getAttribute("saltValue"));
+      const kdBlockSize = parseInt(keyDataEl.getAttribute("blockSize"), 10) || 16;
+      const kdKeyBits = parseInt(keyDataEl.getAttribute("keyBits"), 10) || 256;
+      const kdHashAlg = keyDataEl.getAttribute("hashAlgorithm") || "SHA512";
+      const kdChaining = keyDataEl.getAttribute("cipherChaining") || "ChainingModeCBC";
+      const kdMode = kdChaining.includes("CFB") ? CryptoJS.mode.CFB : CryptoJS.mode.CBC;
+
+      const pSalt = base64ToUint8(encKeyEl.getAttribute("saltValue"));
+      const pSaltSize = parseInt(encKeyEl.getAttribute("saltSize"), 10) || pSalt.length;
+      const pBlockSize = parseInt(encKeyEl.getAttribute("blockSize"), 10) || 16;
+      const pKeyBits = parseInt(encKeyEl.getAttribute("keyBits"), 10) || 256;
+      const pHashSize = parseInt(encKeyEl.getAttribute("hashSize"), 10) || 64;
+      const pHashAlg = encKeyEl.getAttribute("hashAlgorithm") || "SHA512";
+      const pSpinCount = parseInt(encKeyEl.getAttribute("spinCount"), 10) || 100000;
+      const pChaining = encKeyEl.getAttribute("cipherChaining") || "ChainingModeCBC";
+      const pMode = pChaining.includes("CFB") ? CryptoJS.mode.CFB : CryptoJS.mode.CBC;
+
+      const encVInput = base64ToUint8(encKeyEl.getAttribute("encryptedVerifierHashInput"));
+      const encVValue = base64ToUint8(encKeyEl.getAttribute("encryptedVerifierHashValue"));
+      const encKeyVal = base64ToUint8(encKeyEl.getAttribute("encryptedKeyValue"));
+
+      const pwBytes = passwordToUtf16LE(password);
+      const spunHash = await spinHashKey(pHashAlg, pSalt, pwBytes, pSpinCount, onProgress);
+
+      const pKeyLen = pKeyBits / 8;
+      const pIV = padOrTruncate(pSalt, pBlockSize, 0x36);
+
+      const deriveAgileKey = (blockKeyArr) => {
+        const hFinal = hashBytes(pHashAlg, concatUint8(spunHash, new Uint8Array(blockKeyArr)));
+        return padOrTruncate(hFinal, pKeyLen, 0x36);
+      };
+
+      // 驗證密碼正確性
+      const keyVInput = deriveAgileKey([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79]);
+      const keyVValue = deriveAgileKey([0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e]);
+
+      const decVInput = aesDecryptBytes(encVInput, keyVInput, pIV, pMode);
+      const decVValue = aesDecryptBytes(encVValue, keyVValue, pIV, pMode);
+      const calcVHash = hashBytes(pHashAlg, decVInput.subarray(0, pSaltSize));
+
+      if (!bytesEqual(calcVHash, decVValue, pHashSize)) {
+        const err = new Error("解密密碼不正確");
+        err.code = "WRONG_PASSWORD";
+        throw err;
+      }
+
+      // 取得檔案主金鑰
+      const keySecret = deriveAgileKey([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6]);
+      const secretKey = aesDecryptBytes(encKeyVal, keySecret, pIV, pMode).subarray(0, kdKeyBits / 8);
+
+      // 分段解密 EncryptedPackage（每段 4096 bytes）
+      const dv = new DataView(pkgBytes.buffer, pkgBytes.byteOffset, pkgBytes.byteLength);
+      const unencryptedSize = dv.getUint32(0, true) + dv.getUint32(4, true) * 4294967296;
+      const output = new Uint8Array(unencryptedSize);
+
+      const SEGMENT_SIZE = 4096;
+      let offset = 8;
+      let outOffset = 0;
+      let segIdx = 0;
+
+      while (offset < pkgBytes.length && outOffset < unencryptedSize) {
+        const end = Math.min(offset + SEGMENT_SIZE, pkgBytes.length);
+        let seg = pkgBytes.subarray(offset, end);
+        if (seg.length % kdBlockSize !== 0) {
+          const padded = new Uint8Array(Math.ceil(seg.length / kdBlockSize) * kdBlockSize);
+          padded.set(seg);
+          seg = padded;
+        }
+        const ivHash = hashBytes(kdHashAlg, concatUint8(kdSalt, uint32ToLEBytes(segIdx)));
+        const segIV = padOrTruncate(ivHash, kdBlockSize, 0x36);
+        const plainSeg = aesDecryptBytes(seg, secretKey, segIV, kdMode);
+
+        const copyLen = Math.min(plainSeg.length, unencryptedSize - outOffset);
+        output.set(plainSeg.subarray(0, copyLen), outOffset);
+
+        outOffset += copyLen;
+        offset += SEGMENT_SIZE;
+        segIdx++;
+      }
+
+      return output;
+    }
+
+    async function decryptStandardPackage(infoBytes, pkgBytes, password, onProgress) {
+      const dv = new DataView(infoBytes.buffer, infoBytes.byteOffset, infoBytes.byteLength);
+      const headerSize = dv.getUint32(8, true);
+
+      // EncryptionHeader（起點 12）
+      const algID = dv.getUint32(12 + 8, true);
+      let keySize = dv.getUint32(12 + 16, true);
+      if (!keySize) {
+        if (algID === 0x0000660F) keySize = 192;
+        else if (algID === 0x00006610) keySize = 256;
+        else keySize = 128;
+      }
+
+      // EncryptionVerifier（起點 12 + headerSize）
+      const vOff = 12 + headerSize;
+      const saltSize = dv.getUint32(vOff, true);
+      const salt = infoBytes.subarray(vOff + 4, vOff + 4 + saltSize);
+      const encVerifier = infoBytes.subarray(vOff + 4 + saltSize, vOff + 4 + saltSize + 16);
+      const verifierHashSize = dv.getUint32(vOff + 4 + saltSize + 16, true);
+      const encVerifierHash = infoBytes.subarray(vOff + 4 + saltSize + 20, vOff + 4 + saltSize + 20 + 32);
+
+      const pwBytes = passwordToUtf16LE(password);
+      const spunHash = await spinHashKey("SHA1", salt, pwBytes, 50000, onProgress);
+      const hFinal = hashBytes("SHA1", concatUint8(spunHash, uint32ToLEBytes(0)));
+
+      // CryptoAPI CryptDeriveKey
+      const buf1 = new Uint8Array(64).fill(0x36);
+      const buf2 = new Uint8Array(64).fill(0x5C);
+      for (let i = 0; i < hFinal.length; i++) {
+        buf1[i] ^= hFinal[i];
+        buf2[i] ^= hFinal[i];
+      }
+      const x1 = hashBytes("SHA1", buf1);
+      const x2 = hashBytes("SHA1", buf2);
+      const key = concatUint8(x1, x2).subarray(0, keySize / 8);
+
+      // 驗證密碼正確性
+      const decVerifier = aesDecryptBytes(encVerifier, key, null, CryptoJS.mode.ECB);
+      const decVerifierHash = aesDecryptBytes(encVerifierHash, key, null, CryptoJS.mode.ECB);
+      const calcHash = hashBytes("SHA1", decVerifier);
+
+      if (!bytesEqual(calcHash, decVerifierHash, verifierHashSize)) {
+        const err = new Error("解密密碼不正確");
+        err.code = "WRONG_PASSWORD";
+        throw err;
+      }
+
+      // AES-ECB 分塊解密 EncryptedPackage
+      const pkgDV = new DataView(pkgBytes.buffer, pkgBytes.byteOffset, pkgBytes.byteLength);
+      const unencryptedSize = pkgDV.getUint32(0, true) + pkgDV.getUint32(4, true) * 4294967296;
+      const output = new Uint8Array(unencryptedSize);
+
+      const CHUNK_SIZE = 65536; // 16 的倍數
+      let offset = 8;
+      let outOffset = 0;
+
+      while (offset < pkgBytes.length && outOffset < unencryptedSize) {
+        const end = Math.min(offset + CHUNK_SIZE, pkgBytes.length);
+        let chunk = pkgBytes.subarray(offset, end);
+        if (chunk.length % 16 !== 0) {
+          const padded = new Uint8Array(Math.ceil(chunk.length / 16) * 16);
+          padded.set(chunk);
+          chunk = padded;
+        }
+        const plainChunk = aesDecryptBytes(chunk, key, null, CryptoJS.mode.ECB);
+        const copyLen = Math.min(plainChunk.length, unencryptedSize - outOffset);
+        output.set(plainChunk.subarray(0, copyLen), outOffset);
+
+        outOffset += copyLen;
+        offset += CHUNK_SIZE;
+      }
+
+      return output;
+    }
+
+    async function tryAutoDecryptExcel(rawBytes, password, onProgress) {
+      if (!isOle2Container(rawBytes)) {
+        return { bytes: rawBytes, decrypted: false };
+      }
+
+      const CFB = window.CFB || (window.XLSX && window.XLSX.CFB);
+      if (!CFB) {
+        return { bytes: rawBytes, decrypted: false };
+      }
+
+      let cfb;
+      try {
+        cfb = CFB.read(rawBytes, { type: "array" });
+      } catch (_) {
+        return { bytes: rawBytes, decrypted: false };
+      }
+
+      const encInfoEntry = CFB.find(cfb, "/EncryptionInfo") || CFB.find(cfb, "EncryptionInfo");
+      const encPkgEntry = CFB.find(cfb, "/EncryptedPackage") || CFB.find(cfb, "EncryptedPackage");
+
+      if (!encInfoEntry || !encPkgEntry) {
+        return { bytes: rawBytes, decrypted: false };
+      }
+
+      if (!window.CryptoJS) {
+        throw new Error("未載入 CryptoJS 解密元件，請確認網路連線正常。");
+      }
+
+      const infoBytes = encInfoEntry.content instanceof Uint8Array
+        ? encInfoEntry.content
+        : new Uint8Array(encInfoEntry.content);
+      const pkgBytes = encPkgEntry.content instanceof Uint8Array
+        ? encPkgEntry.content
+        : new Uint8Array(encPkgEntry.content);
+
+      const dv = new DataView(infoBytes.buffer, infoBytes.byteOffset, infoBytes.byteLength);
+      const vMajor = dv.getUint16(0, true);
+      const vMinor = dv.getUint16(2, true);
+
+      let decryptedBytes;
+      if (vMajor === 4 && vMinor === 4) {
+        decryptedBytes = await decryptAgilePackage(infoBytes, pkgBytes, password, onProgress);
+      } else if ((vMajor === 2 || vMajor === 3 || vMajor === 4) && vMinor === 2) {
+        decryptedBytes = await decryptStandardPackage(infoBytes, pkgBytes, password, onProgress);
+      } else {
+        throw new Error(`不支援的 Office 加密版本 (${vMajor}.${vMinor})。`);
+      }
+
+      // 確認解密結果為有效 ZIP/XLSX 檔案 (PK\x03\x04)
+      if (
+        decryptedBytes.length < 4 ||
+        decryptedBytes[0] !== 0x50 || decryptedBytes[1] !== 0x4B ||
+        decryptedBytes[2] !== 0x03 || decryptedBytes[3] !== 0x04
+      ) {
+        const err = new Error("解密結果驗證失敗，請確認密碼是否正確。");
+        err.code = "WRONG_PASSWORD";
+        throw err;
+      }
+
+      return { bytes: decryptedBytes, decrypted: true };
+    }
+
+    /* =====================================================================
+     * Excel 檔案匯入（自動偵測解密 -> 立即轉換）
+     * ===================================================================== */
+    async function handleFile(file) {
+      uploadFileName = file.name.replace(/\.[^/.]+$/, "");
+      excelLoadingTip.className = "loading-tip excel-tip";
+      excelLoadingTip.style.display = "block";
+      excelLoadingTip.innerText = `正在讀取 ${file.name}...`;
+
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const rawBytes = new Uint8Array(arrayBuffer);
+
+        let password = (excelPasswordInput.value || "").trim() || "721269";
+        let result = null;
+
+        while (true) {
+          try {
+            result = await tryAutoDecryptExcel(rawBytes, password, (pct) => {
+              excelLoadingTip.innerText = `偵測到加密 Excel，自動解密中 (${pct}%)...`;
+            });
+            break;
+          } catch (err) {
+            if (err && err.code === "WRONG_PASSWORD") {
+              const newPwd = prompt(
+                `使用密碼「${password}」解密「${file.name}」失敗。\n請輸入正確的蝦皮 Excel 開啟密碼：`,
+                password
+              );
+              if (newPwd === null) {
+                excelLoadingTip.style.display = "none";
+                return;
+              }
+              password = newPwd.trim();
+              excelPasswordInput.value = password;
+              excelLoadingTip.innerText = `正在以新密碼重新解密中...`;
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        let workbook;
+        try {
+          workbook = XLSX.read(result.bytes, { type: "array" });
+        } catch (readErr) {
+          // 備援：舊版 .xls 若含簡易保護嘗試帶密碼讀取
+          workbook = XLSX.read(result.bytes, { type: "array", password });
+        }
+
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
-
         const rawRows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
+
         if (rawRows.length < 2) {
+          excelLoadingTip.style.display = "none";
           alert("Excel 檔案內容或資料列不足。");
           return;
         }
+
+        const decryptTagHtml = result.decrypted
+          ? `<span class="badge badge-decrypt">已自動解密</span>`
+          : "";
+        document.getElementById("fileNameDisplay").innerHTML =
+          `檔案來源：${escapeHtml(file.name)} ${decryptTagHtml}`;
+
         processOrders(rawRows);
-      };
-      reader.readAsArrayBuffer(file);
+
+        if (result.decrypted) {
+          excelLoadingTip.className = "loading-tip excel-tip success";
+          excelLoadingTip.innerText = `✓ 已自動解密「${file.name}」並完成轉換（共 ${processedRows.length} 列）`;
+        } else {
+          excelLoadingTip.className = "loading-tip excel-tip success";
+          excelLoadingTip.innerText = `✓ 「${file.name}」轉換完成（共 ${processedRows.length} 列）`;
+        }
+      } catch (err) {
+        console.error("Excel 處理錯誤：", err);
+        excelLoadingTip.style.display = "none";
+        alert("讀取或解密 Excel 失敗：" + (err.message || err));
+      }
     }
 
     function formatPrice(val) {
