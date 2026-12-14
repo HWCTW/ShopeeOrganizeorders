@@ -392,6 +392,7 @@
     .badge-plus    { background-color: var(--badge-plus); color: var(--badge-plus-text); }
     .badge-mul     { background-color: var(--badge-mul); color: var(--badge-mul-text); }
     .badge-711     { background-color: #dcfce7; color: #166534; }
+    .badge-fm      { background-color: #cffafe; color: #0e7490; }
     .badge-spx     { background-color: #ffedd5; color: #9a3412; }
     .badge-hct     { background-color: #e0e7ff; color: #3730a3; }
     .badge-hd      { background-color: #fae8ff; color: #86198f; }
@@ -455,6 +456,7 @@
         <p style="margin: 0; color: #64748b; font-size: 13px;">支援單檔多頁混合物流、7-11 A4 一頁四單、以及 4x6 圖片滿版合併標籤自動 OCR</p>
         <div class="supported-tags">
           <span class="carrier-chip">統一超商</span>
+          <span class="carrier-chip">FamilyMart</span>
           <span class="carrier-chip">標準配送</span>
           <span class="carrier-chip">HCT 新竹物流</span>
           <span class="carrier-chip">店到家宅配</span>
@@ -587,6 +589,9 @@
     let pdfRecords = [];
     let pdfOrderMap = new Map();
     let ocrWorker = null;
+    let familyMartDetailOcrWorker = null;
+    let familyMartSurnameOcrWorker = null;
+    let familyMartSimplifiedOcrWorker = null;
     let ocrProgressCb = null;
 
     const dropArea = document.getElementById("dropArea");
@@ -1342,6 +1347,73 @@
       return ocrWorker;
     }
 
+    // 常見姓氏用於獨立辨識姓名第一個字；不把罕見字硬改成此清單中的字，
+    // 只有獨立的姓氏 OCR 確實回傳其中一字時才會用來校正完整姓名。
+    const FAMILY_MART_COMMON_SURNAME_CHARS = "王李張劉陳楊黃趙周吳徐孫胡朱高林何郭馬羅梁宋鄭謝韓唐馮于董蕭程曹袁鄧許傅沈曾彭呂蘇盧蔣蔡賈丁魏薛葉閻余潘杜戴夏鍾汪田任姜范方石姚譚廖鄒熊金陸郝孔白崔康毛邱秦江史顧侯邵孟龍萬段雷錢湯尹黎易常武喬賀賴龔文";
+    // 簡中模型只做低可信姓名的備援；以下保留常見姓名用字的繁體顯示。
+    const FAMILY_MART_SIMPLIFIED_TO_TRADITIONAL = Object.freeze({
+      吴: "吳", 刘: "劉", 张: "張", 陈: "陳", 杨: "楊", 黄: "黃", 赵: "趙", 孙: "孫", 马: "馬", 罗: "羅",
+      郑: "鄭", 谢: "謝", 韩: "韓", 冯: "馮", 萧: "蕭", 邓: "鄧", 许: "許", 吕: "呂", 苏: "蘇", 卢: "盧",
+      蒋: "蔣", 贾: "賈", 叶: "葉", 阎: "閻", 钟: "鍾", 谭: "譚", 邹: "鄒", 陆: "陸", 顾: "顧", 龙: "龍",
+      万: "萬", 钱: "錢", 汤: "湯", 乔: "喬", 贺: "賀", 赖: "賴", 龚: "龔", 晓: "曉", 伟: "偉", 华: "華",
+      丽: "麗", 杰: "傑", 强: "強", 兰: "蘭", 凤: "鳳", 颖: "穎", 诗: "詩", 梦: "夢", 宝: "寶", 乐: "樂",
+      欢: "歡", 荣: "榮", 阳: "陽", 宁: "寧", 莹: "瑩", 艺: "藝", 飞: "飛", 远: "遠", 达: "達"
+    });
+
+    // 姓名／門市複核使用獨立 Worker，絕不改變整頁 OCR 的設定。
+    // 這讓舊有的物流與訂單編號辨識路徑保持不變，即使複核失敗也能保留原始結果。
+    async function ensureFamilyMartDetailOcrWorker() {
+      if (familyMartDetailOcrWorker) return familyMartDetailOcrWorker;
+      if (!window.Tesseract) {
+        throw new Error("未載入 Tesseract.js OCR 引擎，請確認網路連線正常。");
+      }
+      familyMartDetailOcrWorker = await Tesseract.createWorker("chi_tra+eng", 1, {
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm.js",
+        logger: () => {}
+      });
+      await familyMartDetailOcrWorker.setParameters({
+        tessedit_pageseg_mode: "7",
+        preserve_interword_spaces: "1"
+      });
+      return familyMartDetailOcrWorker;
+    }
+
+    async function ensureFamilyMartSurnameOcrWorker() {
+      if (familyMartSurnameOcrWorker) return familyMartSurnameOcrWorker;
+      if (!window.Tesseract) {
+        throw new Error("未載入 Tesseract.js OCR 引擎，請確認網路連線正常。");
+      }
+      familyMartSurnameOcrWorker = await Tesseract.createWorker("chi_tra+eng", 1, {
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm.js",
+        logger: () => {}
+      });
+      await familyMartSurnameOcrWorker.setParameters({
+        tessedit_pageseg_mode: "10",
+        tessedit_char_whitelist: FAMILY_MART_COMMON_SURNAME_CHARS,
+        preserve_interword_spaces: "1"
+      });
+      return familyMartSurnameOcrWorker;
+    }
+
+    async function ensureFamilyMartSimplifiedOcrWorker() {
+      if (familyMartSimplifiedOcrWorker) return familyMartSimplifiedOcrWorker;
+      if (!window.Tesseract) {
+        throw new Error("未載入 Tesseract.js OCR 引擎，請確認網路連線正常。");
+      }
+      familyMartSimplifiedOcrWorker = await Tesseract.createWorker("chi_sim+eng", 1, {
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm.js",
+        logger: () => {}
+      });
+      await familyMartSimplifiedOcrWorker.setParameters({
+        tessedit_pageseg_mode: "7",
+        preserve_interword_spaces: "1"
+      });
+      return familyMartSimplifiedOcrWorker;
+    }
+
     function cleanCjkText(str) {
       return String(str || "")
         .normalize("NFKC")
@@ -1351,6 +1423,321 @@
         .replace(/([:：,，])\s+([\u4e00-\u9fff])/g, "$1$2")
         .replace(/\s+/g, " ")
         .trim();
+    }
+
+    // FamilyMart 4x6 標籤的收件人與門市位於「蝦皮購物」黑底標題正下方。
+    // 整張標籤 OCR 容易將姓名與手機末三碼、門市名稱併成同一個字詞，
+    // 因此另以該標題為基準裁切兩個小區塊重做單列 OCR，再交由下方解析器交叉驗證。
+    function getFamilyMartShopeeAnchors(segs) {
+      const itemLabelSegs = segs.filter(s => /項.?[:：]?/.test(s.str));
+      return segs.filter(s => {
+        const compactStr = s.str.replace(/\s+/g, "");
+        if (!compactStr.includes("蝦皮購物")) return false;
+        if (/項.?[:：]?/.test(compactStr)) return false;
+        return !itemLabelSegs.some(it =>
+          it !== s &&
+          Math.abs((it.y + it.y1) / 2 - (s.y + s.y1) / 2) <= Math.max(it.h, s.h) * 1.2 &&
+          it.x1 <= s.x + s.h
+        );
+      });
+    }
+
+    function normalizeFamilyMartName(value) {
+      const compact = cleanCjkText(value).replace(/\s+/g, "");
+      if (!compact || /全家|FamilyMart|手機末三碼|末三碼|蝦皮購物|核對證件|請收款|收款結帳|取件專用|寄件專用|訂單編號|廠商編號/i.test(compact)) return "";
+
+      // 姓名有時會與右側的手機末三碼一起被辨識，例如「吳郁欣561」。
+      // 只保留合理長度的姓名字串，避免將數字或英數代碼回填到姓名欄。
+      const cjkParts = compact.match(/[\u4e00-\u9fff*＊○◯·]{2,8}/g) || [];
+      const cjkName = cjkParts.find(part => !/全家|門市|物流|收件|取件|手機/.test(part));
+      if (cjkName) return cjkName.replace(/[＊○◯·]/g, "*");
+
+      // 保留像「去 x」這類一個中文字搭配遮罩/英文字元的姓名，
+      // 避免為了排除英數雜訊而意外清空既有可用的辨識結果。
+      const mixedName = compact.match(/[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z*＊○◯·]{1,7}/);
+      if (mixedName && !/全家|門市|物流|收件|取件|手機/.test(mixedName[0])) {
+        return mixedName[0].replace(/[＊○◯·]/g, "*");
+      }
+
+      // 英文姓名需維持一般人名的 Title Case；例如表格線被誤讀成的「FARiR」
+      // 不應覆蓋空白姓名或被當成有效收件人。
+      if (/^[A-Z][a-z]+(?:[ .'-][A-Z][a-z]+)*$/.test(compact)) return compact;
+      return "";
+    }
+
+    function convertFamilyMartSimplifiedToTraditional(value) {
+      return Array.from(String(value || ""))
+        .map(char => FAMILY_MART_SIMPLIFIED_TO_TRADITIONAL[char] || char)
+        .join("");
+    }
+
+    function hasLikelyFamilyMartSurname(value) {
+      const compact = normalizeFamilyMartName(value);
+      const firstCjk = Array.from(compact).find(char => /[\u4e00-\u9fff]/.test(char));
+      return Boolean(firstCjk && FAMILY_MART_COMMON_SURNAME_CHARS.includes(firstCjk));
+    }
+
+    function scoreFamilyMartName(value) {
+      const compact = cleanCjkText(value).replace(/\s+/g, "");
+      const cjkChars = (compact.match(/[\u4e00-\u9fff]/g) || []).length;
+      if (cjkChars >= 2) {
+        // 純中文、字數合理的姓名最可靠；如「去x」等低資訊結果只做最後備援。
+        return cjkChars * 100 + (/^[\u4e00-\u9fff]{2,5}$/.test(compact) ? 30 : 0);
+      }
+      return cjkChars ? 10 : 0;
+    }
+
+    function pickBestFamilyMartName(candidates) {
+      return candidates
+        .filter(Boolean)
+        .sort((a, b) => scoreFamilyMartName(b) - scoreFamilyMartName(a))[0] || "";
+    }
+
+    function normalizeFamilyMartStore(value, allowMissingStoreSuffix = false) {
+      const compact = cleanCjkText(value).replace(/\s+/g, "");
+      const exact = compact.match(/全家[\u4e00-\u9fffA-Za-z0-9()（）]{1,18}店/);
+      if (exact) return exact[0];
+      if (!allowMissingStoreSuffix) return "";
+
+      // 部分 OCR 會漏掉最後的「店」；只在已鎖定為收件區塊時補回，
+      // 不對整頁任意文字做推測，以免把非門市文字誤判成地址。
+      const partial = compact.match(/全家([\u4e00-\u9fff]{2,12})(?![\u4e00-\u9fff])/);
+      return partial ? `全家${partial[1]}店` : "";
+    }
+
+    function createOcrCrop(source, x, y, width, height, scale = 2) {
+      const sx = Math.max(0, Math.floor(x));
+      const sy = Math.max(0, Math.floor(y));
+      const sw = Math.max(1, Math.min(source.width - sx, Math.ceil(width)));
+      const sh = Math.max(1, Math.min(source.height - sy, Math.ceil(height)));
+      const crop = document.createElement("canvas");
+      crop.width = Math.max(1, Math.round(sw * scale));
+      crop.height = Math.max(1, Math.round(sh * scale));
+      const cropCtx = crop.getContext("2d", { willReadFrequently: true });
+      cropCtx.fillStyle = "#ffffff";
+      cropCtx.fillRect(0, 0, crop.width, crop.height);
+      cropCtx.imageSmoothingEnabled = false;
+      cropCtx.drawImage(source, sx, sy, sw, sh, 0, 0, crop.width, crop.height);
+      return crop;
+    }
+
+    // 姓名格外框與上方黑底標題會干擾單列 OCR。保留姓名筆畫、移除灰階雜訊，
+    // 並以較高倍率輸出，讓「李／樣」、「吳／里」等相似字有更多可辨細節。
+    function createFamilyMartNameOcrCrop(source, x, y, width, height, scale = 5) {
+      const crop = createOcrCrop(source, x, y, width, height, scale);
+      const ctx = crop.getContext("2d", { willReadFrequently: true });
+      const image = ctx.getImageData(0, 0, crop.width, crop.height);
+      const px = image.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const lum = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+        const bit = lum < 210 ? 0 : 255;
+        px[i] = bit;
+        px[i + 1] = bit;
+        px[i + 2] = bit;
+        px[i + 3] = 255;
+      }
+      ctx.putImageData(image, 0, 0);
+      return crop;
+    }
+
+    async function recognizeFamilyMartNameCrop(crop, pageSegMode = "7") {
+      try {
+        const detailWorker = await ensureFamilyMartDetailOcrWorker();
+        await detailWorker.setParameters({
+          tessedit_pageseg_mode: String(pageSegMode),
+          preserve_interword_spaces: "1"
+        });
+        const result = await detailWorker.recognize(crop);
+        return normalizeFamilyMartName(result.data.text || "");
+      } catch (detailErr) {
+        // 若獨立複核 Worker 在特定瀏覽器無法啟動，改用已成功辨識整頁的主 Worker。
+        // 主 Worker 的設定不會被修改，避免再次影響後續 PDF 的物流判別。
+        console.warn("FamilyMart 獨立姓名 OCR 失敗，改用主 OCR Worker：", detailErr);
+        const mainWorker = await ensureOcrWorker();
+        const result = await mainWorker.recognize(crop);
+        return normalizeFamilyMartName(result.data.text || "");
+      }
+    }
+
+    // 全家門市列是水平短句；使用區塊模式比單行模式更能容忍左右表格邊界。
+    // 只接受文字中已含「店」的完整結果，避免把「啟」等單字誤補為門市名稱。
+    async function recognizeFamilyMartStoreCrop(crop, pageSegMode = "6") {
+      try {
+        const worker = await ensureFamilyMartDetailOcrWorker();
+        await worker.setParameters({
+          tessedit_pageseg_mode: String(pageSegMode),
+          preserve_interword_spaces: "1"
+        });
+        const result = await worker.recognize(crop);
+        return normalizeFamilyMartStore(result.data.text || "");
+      } catch (err) {
+        console.warn("FamilyMart 固定門市 OCR 複核失敗，保留既有門市結果：", err);
+        return "";
+      }
+    }
+
+    async function recognizeFamilyMartSurnameCrop(crop) {
+      try {
+        const worker = await ensureFamilyMartSurnameOcrWorker();
+        const result = await worker.recognize(crop);
+        const compact = cleanCjkText(result.data.text || "").replace(/\s+/g, "");
+        return Array.from(compact).find(char => FAMILY_MART_COMMON_SURNAME_CHARS.includes(char)) || "";
+      } catch (err) {
+        // 姓氏複核只是用來修正相似字；失敗時保留完整姓名 OCR 的原始結果。
+        console.warn("FamilyMart 姓氏 OCR 複核失敗，保留完整姓名結果：", err);
+        return "";
+      }
+    }
+
+    async function recognizeFamilyMartSimplifiedNameCrop(crop, pageSegMode = "7") {
+      try {
+        const worker = await ensureFamilyMartSimplifiedOcrWorker();
+        await worker.setParameters({
+          tessedit_pageseg_mode: String(pageSegMode),
+          preserve_interword_spaces: "1"
+        });
+        const result = await worker.recognize(crop);
+        return normalizeFamilyMartName(convertFamilyMartSimplifiedToTraditional(result.data.text || ""));
+      } catch (err) {
+        // 簡中模型僅為低可信結果的備援，失敗時保留原本的繁中辨識結果。
+        console.warn("FamilyMart 簡中姓名 OCR 備援失敗，保留繁中結果：", err);
+        return "";
+      }
+    }
+
+    function repairFamilyMartSurname(name, surname) {
+      const compact = normalizeFamilyMartName(name);
+      if (!compact || !surname || !FAMILY_MART_COMMON_SURNAME_CHARS.includes(surname)) return compact;
+      const chars = Array.from(compact);
+      const firstCjkIndex = chars.findIndex(char => /[\u4e00-\u9fff]/.test(char));
+      if (firstCjkIndex === -1) return compact;
+      chars[firstCjkIndex] = surname;
+      return chars.join("");
+    }
+
+    // 使用者常以「蝦皮序號＋收件人姓名」命名單張標籤，例如「蝦皮33蔣孟妤.pdf」。
+    // 只有明確符合此格式、且不是「訂單／全家／託運」等描述文字時，才作為高可信姓名提示。
+    function extractFamilyMartNameFromFileName(fileName) {
+      const base = String(fileName || "")
+        .replace(/\.[^.]+$/, "")
+        .replace(/\s+/g, "");
+      const match = base.match(/(?:蝦皮|Shopee)[^0-9]*\d{1,6}([\u4e00-\u9fff]{2,5})/i);
+      if (!match) return "";
+      const candidate = normalizeFamilyMartName(match[1]);
+      if (!candidate || /全家|訂單|託運|寄件|收件|標籤|測試/.test(candidate)) return "";
+      return candidate;
+    }
+
+    async function extractFamilyMartDetailHints(sourceCanvas, segs, pw, ph) {
+      const anchors = getFamilyMartShopeeAnchors(segs);
+      // 「項目：蝦皮購物」可能被 OCR 拆成看似錨點的文字；取件黑底標題位於頁面較下方。
+      // 只以該區的錨點做動態裁切，避免上方項目列讓固定姓名格備援被錯誤停用。
+      const pickupAnchors = anchors.filter(anchor => anchor.y < ph * 0.68);
+      const fallbackAnchor = { x: pw * 0.26, y: ph * 0.45, x1: pw * 0.42, y1: ph * 0.48, w: pw * 0.16, h: ph * 0.03 };
+      const targets = pickupAnchors.length ? pickupAnchors : [fallbackAnchor];
+      const hints = [];
+      for (const anchor of targets) {
+        // OCR 座標原點在左下，Canvas 座標原點在左上。
+        const anchorBottom = ph - anchor.y;
+        const refH = Math.max(anchor.h, ph * 0.012);
+        const nameCandidates = [];
+        const storeX = Math.max(0, anchor.x - refH * 1.8);
+        const dynamicNameX = Math.max(0, anchor.x - refH * 1.4);
+        const dynamicNameY = Math.max(0, anchorBottom + refH * 0.18);
+        const dynamicNameW = Math.min(pw - dynamicNameX, Math.max(anchor.w + refH * 3.5, pw * 0.16));
+        const dynamicNameH = Math.min(ph - dynamicNameY, Math.max(refH * 2.75, ph * 0.052));
+        const storeY = Math.max(0, dynamicNameY + dynamicNameH * 0.82);
+        const storeW = Math.min(pw - storeX, Math.max(anchor.w + refH * 4.5, pw * 0.21));
+        const storeH = Math.min(ph - storeY, Math.max(refH * 2.4, ph * 0.045));
+
+        try {
+          // 先保留依黑底標題定位的裁切；適合版面不完全相同的 FamilyMart 標籤。
+          if (pickupAnchors.includes(anchor)) {
+            nameCandidates.push(await recognizeFamilyMartNameCrop(
+              createOcrCrop(sourceCanvas, dynamicNameX, dynamicNameY, dynamicNameW, dynamicNameH, 3)
+            ));
+          }
+
+          // 標準 4x6 單張在 A4 左上角時，姓名格的位置固定且比文字錨點更穩定。
+          // 第一個舊裁切保留作備援；新的內框裁切排除黑底標題、表格線與手機欄，
+          // 並分別使用單行與區塊模式，避免某一次 OCR 空白就放棄姓名。
+          let innerNameCrop = null;
+          if (targets.length === 1) {
+            nameCandidates.push(await recognizeFamilyMartNameCrop(
+              createOcrCrop(sourceCanvas, pw * 0.153, ph * 0.310, pw * 0.222, ph * 0.047, 3)
+            ));
+            const nameX = pw * 0.180;
+            const nameY = ph * 0.315;
+            const nameW = pw * 0.190;
+            const nameH = ph * 0.043;
+            innerNameCrop = createFamilyMartNameOcrCrop(sourceCanvas, nameX, nameY, nameW, nameH, 5);
+            nameCandidates.push(await recognizeFamilyMartNameCrop(innerNameCrop, "7"));
+            nameCandidates.push(await recognizeFamilyMartNameCrop(innerNameCrop, "6"));
+
+            // 第一個字單獨以常見姓氏集辨識，用於校正完整 OCR 的相似字。
+            const surnameCrop = createFamilyMartNameOcrCrop(
+              sourceCanvas,
+              nameX + nameW * 0.07,
+              nameY,
+              nameW * 0.30,
+              nameH,
+              6
+            );
+            const surname = await recognizeFamilyMartSurnameCrop(surnameCrop);
+            if (surname) nameCandidates.push({ __surname: surname });
+          }
+
+          let storeAddress = "";
+          // 標準 4x6 單張的門市列固定在姓名格正下方；即使整頁 OCR 漏掉黑底標題，
+          // 仍可直接讀取「全家XXXX店」。
+          if (targets.length === 1) {
+            const fixedStoreCrop = createFamilyMartNameOcrCrop(
+              sourceCanvas,
+              pw * 0.190,
+              ph * 0.355,
+              pw * 0.260,
+              ph * 0.032,
+              5
+            );
+            storeAddress = await recognizeFamilyMartStoreCrop(fixedStoreCrop, "6");
+          }
+          if (pickupAnchors.includes(anchor) && !storeAddress) {
+            try {
+              const worker = await ensureFamilyMartDetailOcrWorker();
+              const storeResult = await worker.recognize(createOcrCrop(sourceCanvas, storeX, storeY, storeW, storeH));
+              storeAddress = normalizeFamilyMartStore(storeResult.data.text || "", true);
+            } catch (storeErr) {
+              // 姓名與門市可獨立成功；門市複核失敗時不能丟棄已辨識出的姓名。
+              console.warn("FamilyMart 門市 OCR 複核失敗，保留姓名結果：", storeErr);
+            }
+          }
+
+          const surname = nameCandidates.find(candidate => candidate && typeof candidate === "object" && candidate.__surname)?.__surname || "";
+          let recipientName = repairFamilyMartSurname(
+            pickBestFamilyMartName(nameCandidates.filter(candidate => typeof candidate === "string")),
+            surname
+          );
+
+          // 只有繁中結果為空、或第一字不是可信常見姓氏時才載入簡中備援，
+          // 避免多載模型造成一般標籤變慢，也不覆蓋已正確的繁中姓名。
+          if (innerNameCrop && (!recipientName || !hasLikelyFamilyMartSurname(recipientName))) {
+            const simplifiedName = pickBestFamilyMartName([
+              await recognizeFamilyMartSimplifiedNameCrop(innerNameCrop, "7"),
+              await recognizeFamilyMartSimplifiedNameCrop(innerNameCrop, "6")
+            ]);
+            if (simplifiedName && hasLikelyFamilyMartSurname(simplifiedName)) {
+              recipientName = simplifiedName;
+            }
+          }
+          if (recipientName || storeAddress) {
+            hints.push({ anchor, recipientName, storeAddress });
+          }
+        } catch (err) {
+          // 區塊複核失敗時仍保留原有整頁 OCR 解析，不中斷整批 PDF 的處理。
+          console.warn("FamilyMart 收件區塊 OCR 複核失敗：", err);
+        }
+      }
+      return hints;
     }
 
     async function extractOcrSegmentsFromPage(page, fileName, pageNum, totalPages) {
@@ -1366,6 +1753,13 @@
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       await page.render({ canvasContext: ctx, viewport }).promise;
+
+      // 整頁 OCR 會做對比壓縮以利辨識小字；姓名格的細筆畫則保留原始渲染，
+      // 交由姓名裁切的專用二值化處理，避免「郁」被壓成「存」。
+      const detailCanvas = document.createElement("canvas");
+      detailCanvas.width = canvas.width;
+      detailCanvas.height = canvas.height;
+      detailCanvas.getContext("2d", { willReadFrequently: true }).drawImage(canvas, 0, 0);
 
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const d = imgData.data;
@@ -1426,7 +1820,7 @@
       }
 
       const segs = mergeSpatialItems(rawItems, true);
-      return { segs, pw, ph };
+      return { segs, pw, ph, canvas, detailCanvas };
     }
 
     async function handlePdfFiles(files) {
@@ -1458,6 +1852,8 @@
             let pw = viewport.width;
             let ph = viewport.height;
             let usedOcr = false;
+            let ocrCanvas = null;
+            let detailOcrCanvas = null;
 
             const totalChars = segs.reduce((acc, s) => acc + s.str.replace(/\s+/g, "").length, 0);
             if (totalChars < 12) {
@@ -1466,9 +1862,36 @@
               pw = ocrRes.pw;
               ph = ocrRes.ph;
               usedOcr = true;
+              ocrCanvas = ocrRes.canvas;
+              detailOcrCanvas = ocrRes.detailCanvas;
             }
 
-            const parsedList = parseShippingPage(segs, pw, ph);
+            // 先執行原本的整頁解析；這一段必須永遠先於加強 OCR，
+            // 讓 FamilyMart 區塊複核不會影響物流辨識與訂單編號萃取。
+            let parsedList = parseShippingPage(segs, pw, ph);
+
+            if (usedOcr && ocrCanvas && parsedList.some(item => item.type === "FamilyMart")) {
+              try {
+                const familyMartHints = await extractFamilyMartDetailHints(detailOcrCanvas || ocrCanvas, segs, pw, ph);
+                if (familyMartHints.length) {
+                  const enhancedList = parseShippingPage(segs, pw, ph, familyMartHints);
+                  // 只有加強結果仍含有效資料時才取代原始結果。
+                  if (enhancedList.length && enhancedList.some(item => item.orderId || item.recipientName || item.address)) {
+                    parsedList = enhancedList;
+                  }
+                }
+              } catch (err) {
+                console.warn("FamilyMart 加強 OCR 略過，保留原始辨識結果：", err);
+              }
+            }
+            const fileNameRecipientHint = extractFamilyMartNameFromFileName(file.name);
+            if (fileNameRecipientHint) {
+              parsedList = parsedList.map(item => (
+                item.type === "FamilyMart"
+                  ? { ...item, recipientName: fileNameRecipientHint }
+                  : item
+              ));
+            }
             if (parsedList.length > 0) {
               parsedList.forEach(item => {
                 const record = {
@@ -1581,7 +2004,7 @@
       return segs.filter(s => s.str.length > 0);
     }
 
-    function parseShippingPage(segs, pw, ph) {
+    function parseShippingPage(segs, pw, ph, familyMartHints = []) {
       if (!segs.length) return [];
       const sorted = [...segs].sort((a, b) => (Math.abs(b.y - a.y) > ph * 0.008 ? b.y - a.y : a.x - b.x));
       const fullText = sorted.map(s => s.str).join("\n");
@@ -1616,6 +2039,34 @@
         return single ? [single] : [];
       }
 
+      if (
+        upperCompact.includes("FAMILYMART") ||
+        compact.includes("寄取貨單") ||
+        (compact.includes("取件專用") && compact.includes("全家")) ||
+        /全家[\u4e00-\u9fffA-Za-z0-9()（）]{1,18}店/.test(compact)
+      ) {
+        const fmAnchors = segs.filter(s => /FamilyMart|寄取貨單/i.test(s.str));
+        const oidAnchors = segs.filter(s => /蝦皮訂.?編號/.test(s.str));
+        if (fmAnchors.length > 1 || oidAnchors.length > 1) {
+          const results = [];
+          const halfW = pw / 2;
+          const halfH = ph / 2;
+          const quadrants = [
+            segs.filter(s => s.x < halfW && s.y >= halfH),
+            segs.filter(s => s.x >= halfW && s.y >= halfH),
+            segs.filter(s => s.x < halfW && s.y < halfH),
+            segs.filter(s => s.x >= halfW && s.y < halfH)
+          ];
+          quadrants.forEach(qSegs => {
+            const r = parseFamilyMartRegion(qSegs, halfW, halfH, familyMartHints);
+            if (r) results.push(r);
+          });
+          return results;
+        }
+        const single = parseFamilyMartRegion(segs, pw, ph, familyMartHints);
+        return single ? [single] : [];
+      }
+
       if (compact.includes("店到家") || (upperCompact.includes("HD") && compact.includes("司機拍照"))) {
         const r = parseHomeDelivery(segs, fullText, pw, ph);
         return r ? [r] : [];
@@ -1639,13 +2090,21 @@
       return [];
     }
 
+    function normalizeShopeeOrderId(value) {
+      const cleaned = String(value || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+      // Adobe OCR 偶爾會在訂單編號前多辨識一個數字，例如
+      // 1261213R0228PYM。優先取出其中符合蝦皮格式的 14 碼編號。
+      const embeddedShopeeId = cleaned.match(/2\d{5}[A-Z0-9]{8}/);
+      return embeddedShopeeId ? embeddedShopeeId[0] : cleaned;
+    }
+
     function extractOrderIdFromText(text, labelRegex) {
       if (labelRegex) {
         const m = text.match(labelRegex);
-        if (m) return m[1].replace(/[^A-Z0-9]/gi, "").toUpperCase();
+        if (m) return normalizeShopeeOrderId(m[1]);
       }
       const mShopee = text.match(/\b(2\d{5}[A-Z0-9]{8})\b/i);
-      if (mShopee) return mShopee[1].toUpperCase();
+      if (mShopee) return normalizeShopeeOrderId(mShopee[1]);
       return "";
     }
 
@@ -1748,6 +2207,223 @@
         recipientName,
         address,
         storeAddress: address,
+        homeAddress: ""
+      };
+    }
+
+    function parseFamilyMartRegion(segs, rw, rh, familyMartHints = []) {
+      if (!segs.length) return null;
+      const sorted = [...segs].sort((a, b) => (Math.abs(b.y - a.y) > rh * 0.008 ? b.y - a.y : a.x - b.x));
+      const full = sorted.map(s => s.str).join("\n");
+
+      // 1. 解析蝦皮訂單編號（排除全家自身的 11 碼訂單編號與 SHP 廠商編號）
+      let orderId = "";
+      const oidLabelSeg = segs.find(s => /蝦皮訂.?編號/.test(s.str));
+      if (oidLabelSeg) {
+        const inlineMatch = oidLabelSeg.str.match(/蝦皮訂.?編號\s*[:：.\s]*([A-Z0-9]{10,20})/i);
+        if (inlineMatch && /[A-Z]/i.test(inlineMatch[1]) && /\d/.test(inlineMatch[1]) && !/^SHP/i.test(inlineMatch[1])) {
+          orderId = normalizeShopeeOrderId(inlineMatch[1]);
+        }
+        if (!orderId) {
+          const nearOidCands = segs
+            .filter(s =>
+              s !== oidLabelSeg &&
+              s.y <= oidLabelSeg.y1 + oidLabelSeg.h * 0.6 &&
+              s.y >= oidLabelSeg.y - rh * 0.14 &&
+              Math.abs(s.x - oidLabelSeg.x) <= rw * 0.45
+            )
+            .sort((a, b) => b.y - a.y);
+          for (const c of nearOidCands) {
+            const cleaned = c.str.replace(/[^A-Z0-9]/gi, "").toUpperCase();
+            if (
+              /^2\d{5}[A-Z0-9]{8}$/.test(cleaned) ||
+              (/^[A-Z0-9]{12,18}$/.test(cleaned) && /[A-Z]/.test(cleaned) && /\d/.test(cleaned) && !/^SHP/.test(cleaned))
+            ) {
+              orderId = normalizeShopeeOrderId(cleaned);
+              break;
+            }
+          }
+        }
+      }
+      if (!orderId) {
+        orderId = extractOrderIdFromText(full, /蝦皮訂.?編號\s*[:：.\s]*([A-Z0-9]{10,20})/i);
+      }
+
+      // 2. 定位「取件專用」區塊中上方的獨立「蝦皮購物」（排除頂部「項目:蝦皮購物」）
+      const shopeeCands = getFamilyMartShopeeAnchors(segs);
+
+      let shopeeAnchor = null;
+      if (shopeeCands.length) {
+        const belowOid = oidLabelSeg
+          ? shopeeCands.filter(s => s.y < oidLabelSeg.y)
+          : shopeeCands;
+        const pool = belowOid.length ? belowOid : shopeeCands;
+        // 選取位於最下方（取件專用區）的「蝦皮購物」
+        shopeeAnchor = [...pool].sort((a, b) => a.y - b.y)[0];
+      }
+
+      const familyMartHint = familyMartHints.length
+        ? (shopeeAnchor
+          ? [...familyMartHints]
+            .sort((a, b) => {
+              const ad = Math.abs(a.anchor.x - shopeeAnchor.x) + Math.abs(a.anchor.y - shopeeAnchor.y);
+              const bd = Math.abs(b.anchor.x - shopeeAnchor.x) + Math.abs(b.anchor.y - shopeeAnchor.y);
+              return ad - bd;
+            })[0]
+          : familyMartHints[0])
+        : null;
+
+      // 3. 解析收件者姓名（取件專用：上方「蝦皮購物」下方名子）
+      const isInvalidFmName = (t) => {
+        if (!t || t.length < 2 || t.length > 15) return true;
+        const noSpace = t.replace(/\s+/g, "");
+        if (/取件專|寄件專|物流專|核對證件|請核對|收款結帳|請收款|免收款|無須收款|手機末三碼|末三碼|蝦皮購物|蝦皮訂|訂單編號|廠商編號|繳費金額|自行黏貼|櫃檯結帳|FamilyMart/i.test(noSpace)) return true;
+        if (/^全家/.test(noSpace)) return true;
+        if (/^[北中南東]$/.test(noSpace)) return true;
+        if (/^DRE/i.test(noSpace)) return true;
+        if (/^[A-Z]{1,4}\d{1,5}$/i.test(noSpace)) return true;
+        if (/^SHP\d+/i.test(noSpace)) return true;
+        if (/^2\d{5}[A-Z0-9]{8}$/i.test(noSpace)) return true;
+        if (/^[A-Z]{2,6}$/i.test(noSpace)) return true;
+        if (/^[\d\s\-*+元:：.]+$/.test(noSpace)) return true;
+        return false;
+      };
+
+      let recipientName = familyMartHint?.recipientName || "";
+      let nameSeg = null;
+      // 已有加強 OCR 的高品質姓名時，不可被整頁 OCR 的低品質候選（如「去x」）覆蓋。
+      if (!recipientName && shopeeAnchor) {
+        const anchorMidX = (shopeeAnchor.x + shopeeAnchor.x1) / 2;
+        const belowSegs = segs
+          .filter(s =>
+            s !== shopeeAnchor &&
+            (s.y + s.y1) / 2 < shopeeAnchor.y &&
+            s.y > shopeeAnchor.y - rh * 0.28
+          )
+          .sort((a, b) => b.y - a.y);
+
+        const alignedBelow = belowSegs.filter(s => {
+          const midX = (s.x + s.x1) / 2;
+          return Math.abs(midX - anchorMidX) <= rw * 0.38;
+        });
+
+        for (const pool of [alignedBelow, belowSegs]) {
+          for (const c of pool) {
+            const t = cleanCjkText(c.str);
+            const normalizedName = normalizeFamilyMartName(t);
+            if (isInvalidFmName(t) || !normalizedName) continue;
+            if (/[\u4e00-\u9fffA-Za-z]/.test(normalizedName)) {
+              recipientName = normalizedName;
+              nameSeg = c;
+              break;
+            }
+          }
+          if (recipientName) break;
+        }
+      }
+
+      if (!recipientName) {
+        const lines = full.split("\n").map(l => cleanCjkText(l)).filter(Boolean);
+        let idx = -1;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          if (/^蝦皮購物$/.test(lines[i].replace(/\s+/g, ""))) {
+            idx = i;
+            break;
+          }
+        }
+        if (idx !== -1) {
+          for (let i = idx + 1; i < Math.min(lines.length, idx + 6); i++) {
+            const normalizedName = normalizeFamilyMartName(lines[i]);
+            if (!isInvalidFmName(lines[i]) && normalizedName) {
+              recipientName = normalizedName;
+              break;
+            }
+          }
+        }
+      }
+
+      // 4. 解析收件地址（取件專用：「蝦皮購物」下下方「全家XXXX店」）
+      let storeAddr = familyMartHint?.storeAddress || "";
+      const storeRegex = /全家[\u4e00-\u9fffA-Za-z0-9()（）]{1,18}店/;
+
+      if (shopeeAnchor) {
+        const belowShopee = segs
+          .filter(s => s !== nameSeg && (s.y + s.y1) / 2 < shopeeAnchor.y)
+          .sort((a, b) => b.y - a.y);
+
+        for (const c of belowShopee) {
+          const cleaned = cleanCjkText(c.str).replace(/\s+/g, "");
+          const m = cleaned.match(storeRegex);
+          if (m) {
+            storeAddr = m[0];
+            break;
+          }
+
+          const recoveredStore = normalizeFamilyMartStore(cleaned, true);
+          if (recoveredStore) {
+            storeAddr = recoveredStore;
+            break;
+          }
+        }
+
+        // 若 OCR 將「全家」與「XXXX店」切在同一列不同段落，合併同列再判別
+        if (!storeAddr) {
+          const fmPrefixSeg = belowShopee.find(s => cleanCjkText(s.str).includes("全家"));
+          if (fmPrefixSeg) {
+            const sameRow = segs
+              .filter(s => Math.abs((s.y + s.y1) / 2 - (fmPrefixSeg.y + fmPrefixSeg.y1) / 2) <= Math.max(fmPrefixSeg.h * 1.1, rh * 0.025))
+              .sort((a, b) => a.x - b.x)
+              .map(s => cleanCjkText(s.str))
+              .join("")
+              .replace(/\s+/g, "");
+            const m = sameRow.match(storeRegex);
+            if (m) storeAddr = m[0];
+          }
+        }
+      }
+
+      if (!storeAddr) {
+        const compactFull = full.replace(/[ \t]+/g, "");
+        const m = compactFull.match(storeRegex);
+        if (m) storeAddr = m[0];
+      }
+
+      // Acrobat 的可搜尋文字層會正確保留姓名與門市，但常漏掉黑底的「蝦皮購物」標題。
+      // 此時以門市正上方、水平重疊的短文字作為姓名候選，不再依賴該標題。
+      if (!recipientName && storeAddr) {
+        const storeSegs = segs.filter(s => normalizeFamilyMartStore(s.str) === storeAddr);
+        for (const storeSeg of storeSegs) {
+          const storeMidY = (storeSeg.y + storeSeg.y1) / 2;
+          const minY = storeMidY + Math.max(storeSeg.h * 0.45, rh * 0.004);
+          const maxY = storeMidY + Math.max(storeSeg.h * 5.8, rh * 0.10);
+          const aboveStoreCands = segs
+            .filter(s => {
+              if (s === storeSeg) return false;
+              const midY = (s.y + s.y1) / 2;
+              const isAboveStore = midY >= minY && midY <= maxY;
+              const overlapsStore = s.x1 >= storeSeg.x - rw * 0.18 && s.x <= storeSeg.x1 + rw * 0.10;
+              return isAboveStore && overlapsStore;
+            })
+            .sort((a, b) => ((a.y + a.y1) / 2) - ((b.y + b.y1) / 2));
+
+          for (const candidate of aboveStoreCands) {
+            const candidateName = normalizeFamilyMartName(candidate.str);
+            if (!candidateName || isInvalidFmName(candidate.str)) continue;
+            recipientName = candidateName;
+            nameSeg = candidate;
+            break;
+          }
+          if (recipientName) break;
+        }
+      }
+
+      if (!orderId && !recipientName && !storeAddr) return null;
+      return {
+        type: "FamilyMart",
+        orderId,
+        recipientName,
+        address: storeAddr,
+        storeAddress: storeAddr,
         homeAddress: ""
       };
     }
@@ -2209,6 +2885,7 @@
 
     function renderCarrierBadge(type) {
       if (type === "統一超商") return `<span class="badge badge-711">統一超商</span>`;
+      if (type === "FamilyMart") return `<span class="badge badge-fm">FamilyMart</span>`;
       if (type === "標準配送") return `<span class="badge badge-spx">標準配送</span>`;
       if (type === "HCT 新竹物流") return `<span class="badge badge-hct">HCT 新竹物流</span>`;
       if (type === "店到家宅配") return `<span class="badge badge-hd">店到家宅配</span>`;
